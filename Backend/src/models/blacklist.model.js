@@ -4,7 +4,7 @@ const blacklistTokenSchema = new mongoose.Schema({
     token: {
         type: String,
         required: [true, "Token is required to be added in blacklist"],
-        index: true
+        unique: true
     },
     createdAt: {
         type: Date,

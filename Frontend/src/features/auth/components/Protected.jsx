@@ -1,9 +1,10 @@
 import { useAuth } from "../hooks/useAuth";
-import { Navigate } from "react-router";
+import { Navigate, useLocation } from "react-router";
 import React from "react";
 
 const Protected = ({ children }) => {
-    const { loading, user } = useAuth()
+    const { loading, user } = useAuth();
+    const location = useLocation();
 
     if (loading) {
         return (
@@ -13,30 +14,30 @@ const Protected = ({ children }) => {
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: '#0d1117',
-                color: '#e6edf3',
-                gap: '1rem'
+                backgroundColor: 'var(--color-paper, #F3F0E8)',
+                color: 'var(--color-ink, #171717)',
+                gap: '1rem',
+                fontFamily: 'var(--font-mono, monospace)'
             }}>
                 <div style={{
-                    width: '40px',
-                    height: '40px',
-                    border: '3px solid rgba(255, 45, 120, 0.2)',
-                    borderTopColor: '#ff2d78',
+                    width: '36px',
+                    height: '36px',
+                    border: '2px solid var(--color-border, #D8D4CA)',
+                    borderTopColor: 'var(--color-orange, #E85D36)',
                     borderRadius: '50%',
                     animation: 'spin 0.8s linear infinite'
                 }} />
                 <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-                <p style={{ color: '#7d8590', fontSize: '0.9rem' }}>Authenticating session...</p>
+                <p style={{ color: 'var(--color-stone, #5C5B54)', fontSize: '0.8125rem', letterSpacing: '0.04em' }}>AUTHENTICATING SESSION...</p>
             </div>
         );
     }
 
     if (!user) {
-        return <Navigate to={'/login'} replace />;
+        return <Navigate to={'/login'} replace state={{ from: location }} />;
     }
 
     return children;
+};
 
-}
-
-export default Protected
+export default Protected;

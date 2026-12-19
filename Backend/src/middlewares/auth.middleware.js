@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const tokenBlacklistModel = require('../models/blacklist.model');
+const { getJwtSecret } = require('../config/jwtSecret');
 
 async function authUser(req, res, next) {
     try {
@@ -12,13 +13,10 @@ async function authUser(req, res, next) {
                 token = authHeader.trim();
             }
         }
-        if (!token && req.query?.token) {
-            token = req.query.token;
-        }
 
         if (!token) {
             return res.status(401).json({
-                message: "Authentication required. Token not provided."
+                message: "Authentication required. Please log in."
             });
         }
 
@@ -29,7 +27,9 @@ async function authUser(req, res, next) {
             });
         }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        const decoded = jwt.verify(token, getJwtSecret(), {
+            algorithms: ['HS256']
+        });
         req.user = decoded;
         req.token = token;
         next();

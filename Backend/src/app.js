@@ -1,67 +1,118 @@
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
+const helmet = require('helmet');
+const { rateLimit } = require('express-rate-limit');
+const { isAllowedOrigin } = require('./config/origins');
+const { csrfProtection } = require('./middlewares/csrf.middleware');
 
 const app = express();
 
+// Trust reverse proxy (e.g. Render, Cloudflare) for accurate IP resolution in rate limiters
+app.set('trust proxy', 1);
+
+// HTTP Security Headers via Helmet
+app.use(helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    contentSecurityPolicy: false // API serves JSON & streamed PDF binary; avoid header conflicts
+}));
+
+// API Cache-Control Defense: Ensure all API responses (including early rejections: CORS, CSRF, rate-limit, 404, errors) are never cached
+app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    next();
+});
+
+// Global request logging
 app.use((req, res, next) => {
     console.log(`${req.method} ${req.url}`);
     next();
 });
 
-app.use(express.json());
+// Request body parsers with bounded payload sizes
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 app.use(cookieParser());
+
+// Centralized CORS origin allowlist and credential support
 app.use(cors({
     origin: (origin, callback) => {
-        const allowedOrigins = [
-            'http://localhost:5173',
-            'http://localhost:5174',
-            'http://localhost:5175',
-            'https://genai-job-preparation-web-app.netlify.app',
-            'https://gen-ai-job-preparation-web-application.vercel.app'
-        ];
-        if (!origin || allowedOrigins.includes(origin) || origin.endsWith('.vercel.app')) {
+        if (!origin || isAllowedOrigin(origin)) {
             callback(null, true);
         } else {
-            callback(new Error('Not allowed by CORS'));
+            callback(new Error(`CORS error: Origin ${origin} is not allowed.`));
         }
     },
     credentials: true,
     exposedHeaders: ['Content-Disposition']
 }));
-/* require all the routes here */
+
+// State-changing request CSRF defense-in-depth
+app.use(csrfProtection);
+
+// Rate limiting configurations
+const globalLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 300,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { message: "Too many requests from this IP, please try again in 15 minutes." }
+});
+
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 25,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { message: "Too many authentication attempts. Please try again after 15 minutes." }
+});
+
+const aiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 40,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { message: "AI generation request limit reached for this window. Please wait a few moments." }
+});
+
+app.use(globalLimiter);
+
+/* require all routes */
 const authRouter = require('./routes/auth.routes');
-const interviewRouter = require("./routes/interview.routes")
+const interviewRouter = require("./routes/interview.routes");
 
-/* using all the routes here */
-app.use('/api/auth', authRouter);
-app.use("/api/interview", interviewRouter)
+/* route mounts with specific limiters */
+app.use('/api/auth', authLimiter, authRouter);
+app.use('/api/interview', aiLimiter, interviewRouter);
 
-// Health check endpoint — useful to verify config / DB connection in production
+// Health check endpoint (liveness check — no secrets, env flags, or DB hostnames exposed)
 app.get('/health', (req, res) => {
-    const { getDbStatus } = require('./config/database')
+    const { getDbStatus } = require('./config/database');
     res.status(200).json({
         status: 'ok',
         time: new Date().toISOString(),
-        env: {
-            hasMongoUri: !!process.env.MONGO_URI,
-            hasJwtSecret: !!process.env.JWT_SECRET,
-            hasGenaiKey: !!process.env.GOOGLE_GENAI_API_KEY,
-            nodeEnv: process.env.NODE_ENV || 'development',
-        },
         db: getDbStatus(),
-    })
-})
+    });
+});
 
 // Global error handler middleware
 app.use((err, req, res, next) => {
     console.error('❌ [Error]', err && err.message);
-    console.error('   URL:', req.method, req.originalUrl);
-    console.error('   Stack:', err && err.stack);
-    // CORS preflight failures often reach here with err.message = "Not allowed by CORS"
-    res.status(err.status || 500).json({
-        message: err.message || 'Internal Server Error',
-        error: process.env.NODE_ENV === 'development' ? (err.message || String(err)) : 'See server logs for details',
+    if (req.originalUrl && req.originalUrl.startsWith('/api')) {
+        res.setHeader('Cache-Control', 'private, no-store');
+    }
+    if (err.message && err.message.startsWith('CORS error')) {
+        return res.status(403).json({
+            message: err.message,
+            error: "Forbidden by CORS policy"
+        });
+    }
+    const statusCode = err.status || err.statusCode || 500;
+    const isDev = process.env.NODE_ENV === 'development';
+    const isClientError = statusCode >= 400 && statusCode < 500;
+    res.status(statusCode).json({
+        message: (isClientError || isDev) ? (err.message || 'Internal Server Error') : 'Internal Server Error',
+        error: isDev ? (err.message || String(err)) : 'See server logs for details',
     });
 });
 

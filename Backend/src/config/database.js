@@ -41,7 +41,6 @@ function getDbStatus() {
     return {
         isConnected,
         readyState: mongoose.connection.readyState, // 0=disconnected, 1=connected, 2=connecting, 3=disconnecting
-        host: mongoose.connection.host || null,
     }
 }
 

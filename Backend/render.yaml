@@ -6,7 +6,7 @@ services:
     plan: free
     buildCommand: npm install
     startCommand: node server.js
-    healthCheckPath: /
+    healthCheckPath: /health
     # Use the official Render Puppeteer buildpack so Chrome is available
     # in the container at a known path. The buildpack installs
     # /usr/bin/google-chrome-stable which our ai.service.js reads via
