@@ -1,8 +1,32 @@
 const pdfParse = require('pdf-parse');
 const mongoose = require('mongoose');
-const { generateInterviewReport, generateResumePdf, getStructuredResumeData, calculateAtsScore, evaluateMockAnswer, gradeStarAnswer, simulateSalaryNegotiation, getCompanyIntelligence, auditPortfolio, generateReferralOutreach } = require('../services/ai.service');
+const {
+    generateInterviewReport,
+    generateResumePdf,
+    getStructuredResumeData,
+    calculateAtsScore,
+    evaluateMockAnswer,
+    gradeStarAnswer,
+    simulateSalaryNegotiation,
+    getCompanyIntelligence,
+    auditPortfolio,
+    validatePortfolioSubmission,
+    generateReferralOutreach
+} = require('../services/ai.service');
 const interviewReportModel = require("../models/interviewReport.model");
 const userModel = require("../models/user.model");
+const { sendControllerError } = require("../utils/errorResponse");
+
+function requireValidObjectId(id, res, label = "identifier") {
+    const strId = id == null ? '' : String(id).trim();
+    if (!strId || !mongoose.Types.ObjectId.isValid(strId)) {
+        res.status(400).json({
+            message: `Invalid ${label}.`
+        });
+        return null;
+    }
+    return strId;
+}
 
 /**
  * @description Controller to generate interview report based on user self description, resume and job description.
@@ -10,17 +34,31 @@ const userModel = require("../models/user.model");
 
 async function generateInterviewReportController(req, res) {
     try {
-        let resumeText = ""
+        let resumeText = "";
         if (req.file) {
-            try {
-                const resumeContent = await pdfParse(req.file.buffer)
-                resumeText = resumeContent.text
-            } catch (pdfErr) {
-                console.error("Error parsing PDF:", pdfErr);
+            const buffer = req.file.buffer;
+            if (!buffer || buffer.length < 5 || buffer.toString('utf8', 0, 4) !== '%PDF') {
                 return res.status(400).json({
-                    message: "Failed to parse the uploaded resume PDF. Please upload a text-based PDF (not a scanned image).",
-                    error: pdfErr.message
-                })
+                    message: "Invalid file format. The uploaded file is not a valid PDF document."
+                });
+            }
+
+            try {
+                const resumeContent = await pdfParse(buffer);
+                resumeText = (resumeContent.text || "").trim();
+                if (!resumeText) {
+                    return res.status(400).json({
+                        message: "The uploaded PDF appears to be empty or contains only scanned images. Please upload a text-based PDF resume."
+                    });
+                }
+            } catch (pdfErr) {
+                return sendControllerError(
+                    res,
+                    400,
+                    "Failed to parse the uploaded resume PDF. Please ensure it is an unencrypted, text-based PDF.",
+                    pdfErr,
+                    "generateInterviewReportController.pdfParse"
+                );
             }
         }
 
@@ -29,6 +67,9 @@ async function generateInterviewReportController(req, res) {
                 message: "Database is temporarily unavailable. Please try again in a moment."
             })
         }
+
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
 
         let { selfDescription, jobDescription } = req.body
 
@@ -67,25 +108,25 @@ async function generateInterviewReportController(req, res) {
 
         console.log("✅ Generated report structure:", Object.keys(interviewReportByAi))
 
+        const reportTitle = (interviewReportByAi && interviewReportByAi.title)
+            || (jobDescription ? `Prep: ${jobDescription.slice(0, 40).replace(/[\r\n]+/g, ' ').trim()}` : "Interview Preparation Plan");
+
         const interviewReport = await interviewReportModel.create({
-            user: new mongoose.Types.ObjectId(req.user.id),
+            user: new mongoose.Types.ObjectId(userId),
             resume: resumeText,
             selfDescription,
             jobDescription,
-            ...interviewReportByAi
-        })
+            ...interviewReportByAi,
+            title: reportTitle
+        });
 
         res.status(201).json({
             message: "Interview report generated successfully",
             interviewReport
         })
     } catch (error) {
-        console.error("❌ Error in generateInterviewReportController:", error);
-        console.error("Error stack:", error.stack);
-        res.status(500).json({
-            message: "Failed to generate interview report",
-            error: error.message,
-            details: process.env.NODE_ENV === 'development' ? error.stack : undefined
+        return sendControllerError(res, 500, "Failed to generate interview report", error, "generateInterviewReportController", {
+            includeStack: true
         });
     }
 }
@@ -95,7 +136,11 @@ async function generateInterviewReportController(req, res) {
  */
 async function getInterviewReportByIdController(req, res) {
     try {
-        const { interviewId } = req.params
+        const interviewId = requireValidObjectId(req.params?.interviewId, res, "interview report identifier");
+        if (!interviewId) return;
+
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
 
         if (mongoose.connection.readyState !== 1) {
             return res.status(503).json({
@@ -103,7 +148,7 @@ async function getInterviewReportByIdController(req, res) {
             })
         }
 
-        const interviewReport = await interviewReportModel.findOne({ _id: interviewId, user: new mongoose.Types.ObjectId(req.user.id) })
+        const interviewReport = await interviewReportModel.findOne({ _id: interviewId, user: new mongoose.Types.ObjectId(userId) })
 
         if (!interviewReport) {
             return res.status(404).json({
@@ -115,11 +160,7 @@ async function getInterviewReportByIdController(req, res) {
             interviewReport
         })
     } catch (error) {
-        console.error("Error in getInterviewReportByIdController:", error);
-        res.status(500).json({
-            message: "Failed to fetch interview report",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to fetch interview report", error, "getInterviewReportByIdController");
     }
 }
 
@@ -128,13 +169,16 @@ async function getInterviewReportByIdController(req, res) {
  */
 async function getAllInterviewReportsController(req, res) {
     try {
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
+
         if (mongoose.connection.readyState !== 1) {
             return res.status(503).json({
                 message: "Database is temporarily unavailable. Please try again in a moment."
             })
         }
 
-        const interviewReports = await interviewReportModel.find({ user: new mongoose.Types.ObjectId(req.user.id) })
+        const interviewReports = await interviewReportModel.find({ user: new mongoose.Types.ObjectId(userId) })
             .select("-resume -selfDescription -jobDescription -__v -technicalQuestions -behavioralQuestions -skillGaps -preparationPlan")
             .sort({ createdAt: -1 })
 
@@ -143,11 +187,7 @@ async function getAllInterviewReportsController(req, res) {
             interviewReports
         })
     } catch (error) {
-        console.error("Error in getAllInterviewReportsController:", error);
-        res.status(500).json({
-            message: "Failed to fetch interview reports",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to fetch interview reports", error, "getAllInterviewReportsController");
     }
 }
 
@@ -157,7 +197,11 @@ async function getAllInterviewReportsController(req, res) {
  */
 async function generateResumePdfController(req, res) {
     try {
-        const { interviewReportId } = req.params;
+        const interviewReportId = requireValidObjectId(req.params?.interviewReportId, res, "interview report identifier");
+        if (!interviewReportId) return;
+
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
 
         // Pre-flight: database must be connected
         if (mongoose.connection.readyState !== 1) {
@@ -167,7 +211,6 @@ async function generateResumePdfController(req, res) {
             });
         }
 
-        const userId = req.user?.id || req.user?._id;
         const interviewReport = await interviewReportModel.findOne({
             _id: interviewReportId,
             user: new mongoose.Types.ObjectId(userId)
@@ -181,15 +224,22 @@ async function generateResumePdfController(req, res) {
 
         const { resume, jobDescription, selfDescription } = interviewReport;
 
-        const pdfBuffer = await generateResumePdf({ resume, jobDescription, selfDescription });
-
+        let authenticatedUser = { fullName: '', email: '' };
         let candidateName = '';
         if (userId) {
-            const userDoc = await userModel.findById(userId).select('username');
-            if (userDoc && userDoc.username) {
-                candidateName = userDoc.username.trim().replace(/[^a-zA-Z0-9_\-]/g, '_');
+            const userDoc = await userModel.findById(userId).select('fullName email');
+            if (userDoc) {
+                authenticatedUser = {
+                    fullName: userDoc.fullName || '',
+                    email: userDoc.email || ''
+                };
+                if (userDoc.fullName) {
+                    candidateName = userDoc.fullName.trim().replace(/[^a-zA-Z0-9_\-]/g, '_');
+                }
             }
         }
+
+        const pdfBuffer = await generateResumePdf({ resume, jobDescription, selfDescription, authenticatedUser });
         const rawTitle = interviewReport.title || 'Software_Engineer';
         const cleanTitle = rawTitle.replace(/[^a-zA-Z0-9_\-]/g, '_').replace(/_+/g, '_').slice(0, 35) || interviewReportId;
         const namePrefix = candidateName ? `${candidateName}_` : '';
@@ -204,14 +254,10 @@ async function generateResumePdfController(req, res) {
         res.setHeader("Expires", "0");
         res.end(pdfBuffer);
     } catch (error) {
-        console.error("❌ Error in generateResumePdfController:", error && error.message);
         if (error && error.name === 'CastError') {
             return res.status(404).json({ message: "Interview report not found" });
         }
-        res.status(500).json({
-            message: "Failed to generate resume PDF",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to generate resume PDF", error, "generateResumePdfController");
     }
 }
 
@@ -220,7 +266,11 @@ async function generateResumePdfController(req, res) {
  */
 async function deleteInterviewReportController(req, res) {
     try {
-        const { interviewId } = req.params;
+        const interviewId = requireValidObjectId(req.params?.interviewId, res, "interview report identifier");
+        if (!interviewId) return;
+
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
 
         if (mongoose.connection.readyState !== 1) {
             return res.status(503).json({
@@ -228,7 +278,6 @@ async function deleteInterviewReportController(req, res) {
             });
         }
 
-        const userId = req.user?.id || req.user?._id;
         const deletedReport = await interviewReportModel.findOneAndDelete({
             _id: interviewId,
             user: new mongoose.Types.ObjectId(userId)
@@ -245,11 +294,7 @@ async function deleteInterviewReportController(req, res) {
             deletedId: interviewId
         });
     } catch (error) {
-        console.error("Error in deleteInterviewReportController:", error);
-        res.status(500).json({
-            message: "Failed to delete interview report",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to delete interview report", error, "deleteInterviewReportController");
     }
 }
 
@@ -258,7 +303,11 @@ async function deleteInterviewReportController(req, res) {
  */
 async function getAtsResumeDataController(req, res) {
     try {
-        const { interviewReportId } = req.params;
+        const interviewReportId = requireValidObjectId(req.params?.interviewReportId, res, "interview report identifier");
+        if (!interviewReportId) return;
+
+        const userId = requireValidObjectId(req.user?.id || req.user?._id, res, "user identifier");
+        if (!userId) return;
 
         if (mongoose.connection.readyState !== 1) {
             return res.status(503).json({
@@ -266,7 +315,6 @@ async function getAtsResumeDataController(req, res) {
             });
         }
 
-        const userId = req.user?.id || req.user?._id;
         const interviewReport = await interviewReportModel.findOne({
             _id: interviewReportId,
             user: new mongoose.Types.ObjectId(userId)
@@ -279,21 +327,29 @@ async function getAtsResumeDataController(req, res) {
         }
 
         const { resume, jobDescription, selfDescription } = interviewReport;
-        const resumeData = await getStructuredResumeData({ resume, jobDescription, selfDescription });
+        let authenticatedUser = { fullName: '', email: '' };
+        if (userId) {
+            const userDoc = await userModel.findById(userId).select('fullName email');
+            if (userDoc) {
+                authenticatedUser = {
+                    fullName: userDoc.fullName || '',
+                    email: userDoc.email || ''
+                };
+            }
+        }
+        const resumeData = await getStructuredResumeData({ resume, jobDescription, selfDescription, authenticatedUser });
         const atsEvaluation = calculateAtsScore({ resumeData, jobDescription });
 
         res.status(200).json({
             message: "ATS resume data retrieved successfully",
             resumeData,
             atsScore: atsEvaluation.totalScore,
+            atsStatus: atsEvaluation.status,
+            atsMessage: atsEvaluation.message,
             atsBreakdown: atsEvaluation.breakdown
         });
     } catch (error) {
-        console.error("Error in getAtsResumeDataController:", error);
-        res.status(500).json({
-            message: "Failed to retrieve ATS resume data",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to retrieve ATS resume data", error, "getAtsResumeDataController");
     }
 }
 
@@ -304,30 +360,50 @@ async function evaluateMockAnswerController(req, res) {
     try {
         const { interviewReportId, persona, question, answer, history, targetRole } = req.body;
 
-        if (!question || !answer) {
+        const cleanQuestion = String(question || '').trim();
+        const cleanAnswer = String(answer || '').trim();
+
+        if (!cleanQuestion || !cleanAnswer) {
             return res.status(400).json({
                 message: "Both question and answer are required for evaluation"
             });
         }
 
-        let resolvedRole = targetRole || 'Software Engineer';
+        const hasExplicitRoleParam = targetRole !== undefined && targetRole !== null;
+        let resolvedRole = hasExplicitRoleParam ? String(targetRole).trim() : '';
+        const userId = req.user?.id || req.user?._id;
 
-        // Optionally pull role title from interview report if available
-        if (interviewReportId && mongoose.Types.ObjectId.isValid(interviewReportId) && mongoose.connection.readyState === 1) {
+        // Optionally pull role title from authenticated user's own interview report if available
+        if (
+            interviewReportId &&
+            mongoose.Types.ObjectId.isValid(interviewReportId) &&
+            userId &&
+            mongoose.Types.ObjectId.isValid(userId) &&
+            mongoose.connection.readyState === 1
+        ) {
             try {
-                const report = await interviewReportModel.findById(interviewReportId).select('title');
-                if (report && report.title) {
-                    resolvedRole = report.title;
+                const report = await interviewReportModel.findOne({
+                    _id: interviewReportId,
+                    user: new mongoose.Types.ObjectId(userId)
+                }).select('title');
+                if (report && report.title && String(report.title).trim()) {
+                    resolvedRole = String(report.title).trim();
                 }
             } catch (err) {
-                console.warn("Could not find report for role resolution:", err.message);
+                console.warn("Could not find report for role resolution:", err?.message || 'Unknown error');
             }
+        }
+
+        if (hasExplicitRoleParam && !resolvedRole) {
+            return res.status(400).json({
+                message: "Target role cannot be blank or whitespace-only."
+            });
         }
 
         const evaluation = await evaluateMockAnswer({
             persona: persona || 'bar_raiser',
-            question,
-            answer,
+            question: cleanQuestion,
+            answer: cleanAnswer,
             history: Array.isArray(history) ? history : [],
             targetRole: resolvedRole
         });
@@ -337,11 +413,7 @@ async function evaluateMockAnswerController(req, res) {
             evaluation
         });
     } catch (error) {
-        console.error("Error in evaluateMockAnswerController:", error);
-        res.status(500).json({
-            message: "Failed to evaluate mock answer",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to evaluate mock answer", error, "evaluateMockAnswerController");
     }
 }
 
@@ -352,16 +424,27 @@ async function gradeStarAnswerController(req, res) {
     try {
         const { question, answer, targetRole } = req.body;
 
-        if (!question || !answer) {
+        const cleanQuestion = String(question || '').trim();
+        const cleanAnswer = String(answer || '').trim();
+
+        if (!cleanQuestion || !cleanAnswer) {
             return res.status(400).json({
                 message: "Both question and answer are required for STAR evaluation"
             });
         }
 
+        const hasExplicitRoleParam = targetRole !== undefined && targetRole !== null;
+        const cleanRole = hasExplicitRoleParam ? String(targetRole).trim() : '';
+        if (hasExplicitRoleParam && !cleanRole) {
+            return res.status(400).json({
+                message: "Target role cannot be blank or whitespace-only."
+            });
+        }
+
         const evaluation = await gradeStarAnswer({
-            question,
-            answer,
-            targetRole: targetRole || 'Software Engineer'
+            question: cleanQuestion,
+            answer: cleanAnswer,
+            targetRole: cleanRole
         });
 
         res.status(200).json({
@@ -369,11 +452,7 @@ async function gradeStarAnswerController(req, res) {
             evaluation
         });
     } catch (error) {
-        console.error("Error in gradeStarAnswerController:", error);
-        res.status(500).json({
-            message: "Failed to evaluate STAR answer",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to evaluate STAR answer", error, "gradeStarAnswerController");
     }
 }
 
@@ -382,15 +461,32 @@ async function gradeStarAnswerController(req, res) {
  */
 async function salaryNegotiationController(req, res) {
     try {
-        const { role, location, yoe, currentOffer, userMessage, history } = req.body;
+        const { role, location, yoe, currentOffer, userMessage, history, candidateName: explicitCandidateName } = req.body;
 
+        if (!role || !String(role).trim() || !currentOffer || !(Number(currentOffer.base) > 0)) {
+            return res.status(400).json({
+                message: "Target role title and a valid base salary are required."
+            });
+        }
+
+        let candidateName = explicitCandidateName ? String(explicitCandidateName).trim() : '';
+        const userId = req.user?.id || req.user?._id;
+        if (!candidateName && userId && mongoose.connection.readyState === 1 && mongoose.Types.ObjectId.isValid(userId)) {
+            const userDoc = await userModel.findById(userId).select('fullName');
+            if (userDoc?.fullName) {
+                candidateName = userDoc.fullName.trim();
+            }
+        }
+
+        const parsedYoe = Number(yoe);
         const result = await simulateSalaryNegotiation({
-            role: role || 'Software Engineer',
-            location: location || 'San Francisco, CA / Remote',
-            yoe: Number(yoe) || 4,
+            role: String(role).trim(),
+            location: location ? String(location).trim() : '',
+            yoe: Number.isFinite(parsedYoe) && parsedYoe >= 0 ? parsedYoe : 0,
             currentOffer: currentOffer || {},
             userMessage: userMessage || '',
-            history: Array.isArray(history) ? history : []
+            history: Array.isArray(history) ? history : [],
+            candidateName
         });
 
         res.status(200).json({
@@ -398,11 +494,7 @@ async function salaryNegotiationController(req, res) {
             data: result
         });
     } catch (error) {
-        console.error("Error in salaryNegotiationController:", error);
-        res.status(500).json({
-            message: "Failed to simulate salary negotiation",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to simulate salary negotiation", error, "salaryNegotiationController");
     }
 }
 
@@ -413,15 +505,18 @@ async function getCompanyIntelligenceController(req, res) {
     try {
         const { companyName, role } = req.body;
 
-        if (!companyName) {
+        const cleanCompany = String(companyName || '').trim();
+        const cleanRole = String(role || '').trim();
+
+        if (!cleanCompany || !cleanRole) {
             return res.status(400).json({
-                message: "Company name is required for intelligence dossier"
+                message: "Both target company name and target role are required."
             });
         }
 
         const data = await getCompanyIntelligence({
-            companyName,
-            role: role || 'Software Engineer'
+            companyName: cleanCompany,
+            role: cleanRole
         });
 
         res.status(200).json({
@@ -429,11 +524,7 @@ async function getCompanyIntelligenceController(req, res) {
             data
         });
     } catch (error) {
-        console.error("Error in getCompanyIntelligenceController:", error);
-        res.status(500).json({
-            message: "Failed to retrieve company intelligence",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to retrieve company intelligence", error, "getCompanyIntelligenceController");
     }
 }
 
@@ -444,23 +535,39 @@ async function auditPortfolioController(req, res) {
     try {
         const { repoUrl, codeSnippet, projectDescription, targetRole } = req.body;
 
-        const auditResult = await auditPortfolio({
-            repoUrl: repoUrl || '',
-            codeSnippet: codeSnippet || '',
-            projectDescription: projectDescription || '',
-            targetRole: targetRole || 'Senior Full Stack Engineer'
+        const validation = validatePortfolioSubmission({
+            repoUrl,
+            codeSnippet,
+            projectDescription,
+            targetRole
         });
+
+        if (!validation.valid) {
+            return res.status(400).json({
+                message: validation.message
+            });
+        }
+
+        const auditResult = await auditPortfolio({
+            repoUrl: validation.cleanRepoUrl,
+            codeSnippet: validation.cleanCodeSnippet,
+            projectDescription: validation.cleanProjectDescription,
+            targetRole: validation.cleanRole
+        });
+
+        if (auditResult?.auditStatus === 'ai_unavailable') {
+            return res.status(503).json({
+                message: auditResult.message || "AI portfolio evaluation is temporarily unavailable. Please try again shortly.",
+                data: auditResult
+            });
+        }
 
         res.status(200).json({
             message: "Portfolio audited successfully",
             data: auditResult
         });
     } catch (error) {
-        console.error("Error in auditPortfolioController:", error);
-        res.status(500).json({
-            message: "Failed to audit portfolio",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to audit portfolio", error, "auditPortfolioController");
     }
 }
 
@@ -471,18 +578,21 @@ async function generateReferralOutreachController(req, res) {
     try {
         const { candidateBackground, targetCompany, targetRole, recipientType, hookDetails } = req.body;
 
-        if (!targetCompany) {
+        const cleanCompany = String(targetCompany || '').trim();
+        const cleanRole = String(targetRole || '').trim();
+
+        if (!cleanCompany || !cleanRole) {
             return res.status(400).json({
-                message: "Target company is required"
+                message: "Both target company and target role are required."
             });
         }
 
         const outreachPlan = await generateReferralOutreach({
-            candidateBackground: candidateBackground || '',
-            targetCompany,
-            targetRole: targetRole || 'Software Engineer',
+            candidateBackground: String(candidateBackground || '').trim(),
+            targetCompany: cleanCompany,
+            targetRole: cleanRole,
             recipientType: recipientType || 'all',
-            hookDetails: hookDetails || ''
+            hookDetails: String(hookDetails || '').trim()
         });
 
         res.status(200).json({
@@ -490,11 +600,7 @@ async function generateReferralOutreachController(req, res) {
             data: outreachPlan
         });
     } catch (error) {
-        console.error("Error in generateReferralOutreachController:", error);
-        res.status(500).json({
-            message: "Failed to generate referral outreach",
-            error: error.message
-        });
+        return sendControllerError(res, 500, "Failed to generate referral outreach", error, "generateReferralOutreachController");
     }
 }
 

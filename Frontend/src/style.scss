@@ -1,8 +1,11 @@
+@use "./styles/tokens.css";
+@use "./styles/typography.css";
+@use "./styles/utilities.css";
 @use "./style/button.scss";
 
 * {
-  margin: 0%;
-  padding: 0%;
+  margin: 0;
+  padding: 0;
   box-sizing: border-box;
 }
 
@@ -11,21 +14,25 @@ html {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  background-color: var(--bg-base);
 }
 
 body {
   width: 100%;
-  background: #080b11;
-  color: whitesmoke;
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  min-height: 100vh;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
   overflow-x: hidden;
 }
 
 #root {
   width: 100%;
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
 }
 
-.highlight{
-  color: #d20d3b;
+.highlight {
+  color: var(--accent-primary);
 }

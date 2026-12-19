@@ -4,30 +4,84 @@ const puppeteer = require('puppeteer')
 
 const ai = new GoogleGenerativeAI(process.env.GOOGLE_GENAI_API_KEY)
 
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const FALLBACK_MODEL = "gemini-2.0-flash";
+
 /**
- * Retry a function with exponential backoff for transient errors (e.g. 503).
+ * Robust parser for LLM responses, stripping Markdown fences and regex matching embedded JSON
+ */
+function parseAiJsonResponse(text, defaultFallback = null) {
+    if (!text || typeof text !== 'string') return defaultFallback;
+    const stripped = text.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```\s*$/g, '').trim();
+    try {
+        return JSON.parse(stripped);
+    } catch (_) {
+        const objectMatch = text.match(/\{[\s\S]*\}/);
+        if (objectMatch) {
+            try {
+                return JSON.parse(objectMatch[0]);
+            } catch (_) {}
+        }
+        const arrayMatch = text.match(/\[[\s\S]*\]/);
+        if (arrayMatch) {
+            try {
+                return JSON.parse(arrayMatch[0]);
+            } catch (_) {}
+        }
+    }
+    return defaultFallback;
+}
+
+/**
+ * Retry a function with exponential backoff for transient errors (e.g. 503, 429).
  */
 async function withRetry(fn, maxRetries = 3, baseDelayMs = 2000) {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
         try {
-            return await fn()
+            return await fn();
         } catch (error) {
-            const isRetryable = error.status === 503 || error.status === 429
+            const status = error.status || (error.response && error.response.status);
+            const isRetryable = status === 503 || status === 429 || error.message?.includes('RESOURCE_EXHAUSTED') || error.message?.includes('Overloaded');
             if (isRetryable && attempt < maxRetries) {
-                const delay = baseDelayMs * Math.pow(2, attempt - 1)
-                console.log(`Gemini API returned ${error.status}, retrying in ${delay}ms (attempt ${attempt}/${maxRetries})...`)
-                await new Promise(resolve => setTimeout(resolve, delay))
+                const delay = baseDelayMs * Math.pow(2, attempt - 1);
+                console.log(`Gemini API transient failure (${status || 'error'}), retrying in ${delay}ms (attempt ${attempt}/${maxRetries})...`);
+                await new Promise(resolve => setTimeout(resolve, delay));
             } else {
-                throw error
+                throw error;
             }
         }
     }
 }
 
-async function invokeGeminiAi() {
-    const response = await ai.getGenerativeModel({ model: "gemini-2.5-flash" }).generateContent("Hello gemini ! Exxplain what is Interview ?")
+/**
+ * Generates content using the primary Gemini model with automated fallback to secondary model on 404
+ */
+async function generateAiContent(prompt, config = {}) {
+    const generationConfig = {
+        responseMimeType: "application/json",
+        ...config
+    };
 
-    console.log(response.response.text())
+    const runCall = async (modelName) => {
+        const model = ai.getGenerativeModel({ model: modelName, generationConfig });
+        return await withRetry(() => model.generateContent(prompt));
+    };
+
+    try {
+        return await runCall(PRIMARY_MODEL);
+    } catch (err) {
+        const isNotFound = err && (err.status === 404 || err.message?.includes('not found') || err.message?.includes('NotFound'));
+        if (isNotFound && PRIMARY_MODEL !== FALLBACK_MODEL) {
+            console.warn(`⚠️ Primary Gemini model (${PRIMARY_MODEL}) not found. Executing fallback with ${FALLBACK_MODEL}...`);
+            return await runCall(FALLBACK_MODEL);
+        }
+        throw err;
+    }
+}
+
+async function invokeGeminiAi() {
+    const response = await generateAiContent("Hello gemini ! Explain what is an Interview ?");
+    console.log(response.response.text());
 }
 
 
@@ -74,40 +128,31 @@ Provide the response as a JSON object with the following structure:
 Include at least 3 technical questions, 2 behavioral questions, 2-3 skill gaps, and a 5-day preparation plan. Make sure the response is valid JSON.`
 
     try {
-        let result
+        let result;
         try {
-            console.log("📡 Initializing Gemini model...")
-            const model = ai.getGenerativeModel({
-                model: "gemini-2.5-flash",
-                generationConfig: {
-                    responseMimeType: "application/json"
-                }
-            })
-
-            console.log("📤 Sending prompt to Gemini API...")
-            const response = await withRetry(() => model.generateContent(prompt))
-
-            console.log("📥 Received response from Gemini API")
+            console.log("📤 Sending prompt to Gemini API...");
+            const response = await generateAiContent(prompt);
 
             if (!response || !response.response) {
-                throw new Error("Invalid response from Gemini API")
+                throw new Error("Invalid response from Gemini API");
             }
 
-            const text = response.response.text()
-            console.log("📄 Response text length:", text.length)
+            const text = response.response.text();
+            console.log("📄 Response text length:", text.length);
 
-            // Extract JSON from the response (in case there's extra text)
-            const jsonMatch = text.match(/\{[\s\S]*\}/)
-            if (!jsonMatch) {
-                console.error("❌ Could not extract JSON. Response:", text.substring(0, 500))
-                throw new Error("Could not extract JSON from response")
+            result = parseAiJsonResponse(text);
+            if (!result) {
+                console.error("❌ Could not parse JSON response from AI (length:", text.length, ")");
+                throw new Error("Could not parse JSON from response");
             }
 
-            console.log("🔍 Extracted JSON length:", jsonMatch[0].length)
-            result = JSON.parse(jsonMatch[0])
+            // Ensure title fallback
+            if (!result.title) {
+                result.title = jobDescription ? `Prep: ${jobDescription.slice(0, 40).replace(/[\r\n]+/g, ' ').trim()}` : "Interview Preparation Report";
+            }
 
             // Validate required fields
-            if (!result.title || result.matchScore === undefined || !result.technicalQuestions || !result.behavioralQuestions || !result.skillGaps || !result.preparationPlan) {
+            if (result.matchScore === undefined || !result.technicalQuestions || !result.behavioralQuestions || !result.skillGaps || !result.preparationPlan) {
                 console.error("❌ Missing required fields:", {
                     title: !!result.title,
                     matchScore: result.matchScore,
@@ -115,23 +160,22 @@ Include at least 3 technical questions, 2 behavioral questions, 2-3 skill gaps, 
                     behavioralQuestions: !!result.behavioralQuestions,
                     skillGaps: !!result.skillGaps,
                     preparationPlan: !!result.preparationPlan
-                })
-                throw new Error("Response missing required fields")
+                });
+                throw new Error("Response missing required fields");
             }
         } catch (aiErr) {
             // Don't fail the whole feature if Gemini is over quota / down / returning
             // malformed output. Fall back to a deterministic, content-based report
             // so the user always gets a useful plan.
-            console.warn("⚠️ Gemini interview generation failed, using fallback report:", aiErr.message)
+            console.warn("⚠️ Gemini interview generation failed, using fallback report:", aiErr?.message || 'Unknown error')
             result = buildFallbackInterviewReport({ resume, selfDescription, jobDescription })
         }
 
         console.log("✅ Successfully generated interview report")
         return result
     } catch (error) {
-        console.error("❌ Error in generateInterviewReport:", error.message)
-        console.error("Error details:", error)
-        throw new Error(`Failed to generate interview report: ${error.message}`)
+        console.error("❌ Error in generateInterviewReport:", error?.message || 'Unknown error')
+        throw new Error(`Failed to generate interview report: ${error?.message || 'Unknown error'}`)
     }
 }
 
@@ -142,8 +186,10 @@ Include at least 3 technical questions, 2 behavioral questions, 2-3 skill gaps, 
  */
 function buildFallbackInterviewReport({ resume, selfDescription, jobDescription }) {
     const jd = (jobDescription || '').trim()
-    const sd = (selfDescription || '').trim()
-    const all = (resume + ' ' + selfDescription + ' ' + jd).toLowerCase()
+    const cleanRes = cleanCandidateField(resume)
+    const cleanSd = cleanCandidateField(selfDescription)
+    // Extract candidate's own skills ONLY from resume & selfDescription, NEVER from JD
+    const candidateLower = (cleanRes + ' ' + cleanSd).toLowerCase()
 
     // Extract keywords for skill-gap analysis
     const techKeywords = [
@@ -158,11 +204,11 @@ function buildFallbackInterviewReport({ resume, selfDescription, jobDescription 
     const foundSkills = new Set()
     for (const kw of techKeywords) {
         const re = new RegExp('(?:^|[^a-z0-9])' + kw.replace(/[.+]/g, '\\$&') + '(?:[^a-z0-9]|$)', 'i')
-        if (re.test(all)) foundSkills.add(kw.replace(/\b\w/g, c => c.toUpperCase()))
+        if (re.test(candidateLower)) foundSkills.add(kw.replace(/\b\w/g, c => c.toUpperCase()))
     }
     const skillsArr = Array.from(foundSkills)
 
-    // Heuristic match score: % of detected skills that also appear in the JD
+    // Heuristic match score: % of JD skills genuinely evidenced in candidate's own text
     const jdKeywords = new Set()
     for (const kw of techKeywords) {
         const re = new RegExp('(?:^|[^a-z0-9])' + kw.replace(/[.+]/g, '\\$&') + '(?:[^a-z0-9]|$)', 'i')
@@ -170,8 +216,8 @@ function buildFallbackInterviewReport({ resume, selfDescription, jobDescription 
     }
     const overlap = skillsArr.filter(s => jdKeywords.has(s.toLowerCase())).length
     const matchScore = jdKeywords.size === 0
-        ? Math.min(85, 50 + skillsArr.length * 5)
-        : Math.min(95, Math.round((overlap / jdKeywords.size) * 100))
+        ? (skillsArr.length > 0 ? Math.min(80, 35 + skillsArr.length * 6) : 25)
+        : Math.round((overlap / jdKeywords.size) * 100)
 
     // Generic but useful technical questions, tailored to the most prominent skill
     const topSkill = skillsArr[0] || 'software engineering'
@@ -239,11 +285,71 @@ function buildFallbackInterviewReport({ resume, selfDescription, jobDescription 
     }
 }
 
-async function generatePdfFromHtml(htmlContent) {
+const RESUME_PDF_CSP =
+    "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline';";
+
+function isAllowedPdfRequest(reqOrUrl, resourceType = '') {
+    const rawUrl = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl?.url?.();
+    const type = resourceType || (typeof reqOrUrl?.resourceType === 'function' ? reqOrUrl.resourceType() : '');
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+
+    if (rawUrl === 'about:blank') {
+        return true;
+    }
+
+    if (rawUrl.startsWith('data:')) {
+        const prefix = rawUrl.slice(0, 64).toLowerCase();
+        const isSafeEmbeddedAsset =
+            /^data:image\/(?:png|jpeg|jpg|webp|gif);/.test(prefix) ||
+            /^data:font\/(?:woff|woff2|ttf|otf);/.test(prefix) ||
+            /^data:application\/(?:font-woff|font-woff2|x-font-ttf);/.test(prefix);
+        if (!isSafeEmbeddedAsset) return false;
+        if (type && type !== 'image' && type !== 'font') return false;
+        return true;
+    }
+
+    return false;
+}
+
+async function configureIsolatedPdfPage(page, options = {}) {
+    await page.setJavaScriptEnabled(false);
+    await page.setRequestInterception(true);
+
+    const requestHandler = async (interceptedRequest) => {
+        try {
+            if (isAllowedPdfRequest(interceptedRequest)) {
+                await interceptedRequest.continue();
+            } else {
+                const blockedUrl = typeof interceptedRequest?.url === 'function' ? interceptedRequest.url() : '';
+                if (typeof options.onBlockedRequest === 'function') {
+                    options.onBlockedRequest(blockedUrl);
+                }
+                await interceptedRequest.abort('blockedbyclient');
+            }
+        } catch (_) {
+            // Interception may throw if request already resolved or page closed during teardown
+        }
+    };
+
+    page.on('request', requestHandler);
+
+    return () => {
+        if (typeof page.off === 'function') {
+            page.off('request', requestHandler);
+        } else if (typeof page.removeListener === 'function') {
+            page.removeListener('request', requestHandler);
+        }
+    };
+}
+
+async function generatePdfFromHtml(htmlContent, options = {}) {
     let browser = null;
+    let page = null;
+    let detachListeners = null;
     try {
         const fs = require('fs');
         const isProduction = process.env.NODE_ENV === 'production'
+        const puppeteerClient = options._puppeteer || puppeteer;
 
         // Resolve a Chrome executable that actually exists on this machine.
         // Order: explicit env var -> common Linux paths (Render/Docker) ->
@@ -261,10 +367,12 @@ async function generatePdfFromHtml(htmlContent) {
         ].filter(Boolean)
 
         let executablePath
-        for (const p of candidatePaths) {
-            try {
-                if (fs.existsSync(p)) { executablePath = p; break }
-            } catch (_) { /* ignore */ }
+        if (!options._puppeteer) {
+            for (const p of candidatePaths) {
+                try {
+                    if (fs.existsSync(p)) { executablePath = p; break }
+                } catch (_) { /* ignore */ }
+            }
         }
 
         const launchOptions = {
@@ -279,7 +387,7 @@ async function generatePdfFromHtml(htmlContent) {
         if (executablePath) {
             launchOptions.executablePath = executablePath
             console.log(`🧭 Using Chrome at: ${executablePath}`)
-        } else if (isProduction) {
+        } else if (isProduction && !options._puppeteer) {
             // No Chrome found in production — fail loud with a helpful message
             // rather than letting puppeteer try (and time out) to download one.
             throw new Error(
@@ -289,8 +397,9 @@ async function generatePdfFromHtml(htmlContent) {
             )
         }
 
-        browser = await puppeteer.launch(launchOptions)
-        const page = await browser.newPage()
+        browser = await puppeteerClient.launch(launchOptions)
+        page = await browser.newPage()
+        detachListeners = await configureIsolatedPdfPage(page, options)
         await page.setContent(htmlContent, { waitUntil: "networkidle0" })
 
         const pdfBuffer = await page.pdf({
@@ -307,138 +416,480 @@ async function generatePdfFromHtml(htmlContent) {
         console.error("Error generating PDF:", error.message);
         throw new Error(`Failed to generate PDF: ${error.message}`);
     } finally {
+        if (typeof detachListeners === 'function') {
+            try { detachListeners() } catch (_) { /* ignore */ }
+        }
+        if (page) {
+            try { await page.close() } catch (_) { /* ignore */ }
+        }
         if (browser) {
             try { await browser.close() } catch (_) { /* ignore */ }
         }
     }
 }
 
-async function getStructuredResumeData({ resume, selfDescription, jobDescription }) {
-    const prompt = `You are a Principal Executive Resume Writer and FAANG Talent Acquisition Specialist.
-Your task is to produce an ultra-targeted, ATS-optimized 90+ Score Resume tailored to the given Target Job Description.
+const RESUME_STOPWORDS = new Set([
+    'in', 'of', 'the', 'and', 'or', 'to', 'at', 'for', 'with', 'on', 'by', 'as', 'an', 'a',
+    'inc', 'llc', 'corp', 'ltd', 'co', 'company', 'organization', 'org',
+    'university', 'college', 'institute', 'school', 'academy',
+    'bachelor', 'master', 'degree', 'science', 'arts', 'engineering', 'technology',
+    'certified', 'certificate', 'certification', 'credential', 'developer', 'engineer',
+    'associate', 'professional', 'specialist', 'architect', 'fundamentals',
+    'present', 'remote', 'city', 'state', 'country', 'project', 'system', 'application',
+    'management', 'platform', 'service', 'services', 'using', 'built', 'created'
+]);
+
+const PLACEHOLDER_NAMES_RE = /^(your name|full name|candidate name|john doe|jane doe|applicant name|name|n\/a|none|unknown)$/i;
+
+function escapeHtmlText(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function escapeHtmlAttr(value) {
+    return escapeHtmlText(value)
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function sanitizeSafeEmail(rawEmail) {
+    if (typeof rawEmail !== 'string') return '';
+    const trimmed = rawEmail.trim();
+    if (!trimmed || trimmed.length > 254) return '';
+    if (/[\s\u0000-\u001F\u007F"'`<>\\?#;,]/.test(trimmed)) return '';
+    const parts = trimmed.split('@');
+    if (parts.length !== 2) return '';
+    const [localPart, domainPart] = parts;
+    if (!localPart || localPart.length > 64 || !domainPart) return '';
+    if (!/^[a-zA-Z0-9.!#$%&*+/=?^_{|}~-]+$/.test(localPart)) return '';
+    if (!/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(domainPart)) return '';
+    return trimmed;
+}
+
+function sanitizeSafeProfileUrl(rawUrl, platform) {
+    if (typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.length > 300) return '';
+    if (/[\s\u0000-\u001F\u007F"'`<>\\]/.test(trimmed)) return '';
+    if (trimmed.startsWith('//')) return '';
+
+    let candidate = trimmed;
+    if (!trimmed.includes(':')) {
+        if (platform === 'linkedin' && /^(www\.)?linkedin\.com\//i.test(trimmed)) {
+            candidate = `https://${trimmed}`;
+        } else if (platform === 'github' && /^(www\.)?github\.com\//i.test(trimmed)) {
+            candidate = `https://${trimmed}`;
+        } else {
+            return '';
+        }
+    }
+
+    let parsed;
+    try {
+        parsed = new URL(candidate);
+    } catch {
+        return '';
+    }
+
+    if (parsed.protocol !== 'https:') return '';
+    if (parsed.username || parsed.password || parsed.port) return '';
+
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.replace(/\/+$/, '');
+    if (!pathname || pathname === '/' || pathname.includes('..')) return '';
+
+    if (platform === 'linkedin') {
+        const isLinkedinHost = host === 'linkedin.com' || host === 'www.linkedin.com' || /^[a-z0-9-]+\.linkedin\.com$/.test(host);
+        if (!isLinkedinHost) return '';
+        if (!/^\/(?:in|pub)\/[a-zA-Z0-9._~%-]+$/.test(pathname)) return '';
+        return `${parsed.origin}${pathname}`;
+    }
+
+    if (platform === 'github') {
+        const isGithubHost = host === 'github.com' || host === 'www.github.com';
+        if (!isGithubHost) return '';
+        if (!/^\/[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?(?:\/[a-zA-Z0-9._-]+)*$/.test(pathname)) return '';
+        return `${parsed.origin}${pathname}`;
+    }
+
+    return '';
+}
+
+function extractProfileSlug(url, platform) {
+    const safeUrl = sanitizeSafeProfileUrl(url, platform);
+    if (!safeUrl) return '';
+    try {
+        const { pathname } = new URL(safeUrl);
+        if (platform === 'linkedin') {
+            return pathname.replace(/^\/(?:in|pub)\//i, '').replace(/\/+$/, '');
+        }
+        if (platform === 'github') {
+            return pathname.replace(/^\//, '').replace(/\/+$/, '');
+        }
+    } catch {
+        return '';
+    }
+    return '';
+}
+
+function cleanCandidateField(val) {
+    const s = String(val || '').trim();
+    if (!s || /^no (prior )?(resume|self description) provided\.?$/i.test(s)) return '';
+    return s;
+}
+
+function extractMeaningfulTokens(text) {
+    const raw = String(text || '').toLowerCase().match(/[a-z0-9+#./-]{2,}/g) || [];
+    return raw
+        .map(t => t.replace(/^[./-]+|[./-]+$/g, ''))
+        .filter(t => t.length >= 2 && !RESUME_STOPWORDS.has(t));
+}
+
+function tokenMatchesSource(token, sourceLower) {
+    if (!token || !sourceLower) return false;
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Match boundary for standard words, or substring for longer technical tokens (>=4 chars)
+    const boundaryRe = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, 'i');
+    if (boundaryRe.test(sourceLower)) return true;
+    if (token.length >= 4 && sourceLower.includes(token)) return true;
+    return false;
+}
+
+function hasGroundedOverlap(text, sourceLower, minMatches = 1) {
+    if (!text || !sourceLower) return false;
+    const tokens = extractMeaningfulTokens(text);
+    if (tokens.length === 0) return false;
+    let matches = 0;
+    const seen = new Set();
+    for (const tok of tokens) {
+        if (seen.has(tok)) continue;
+        seen.add(tok);
+        if (tokenMatchesSource(tok, sourceLower)) {
+            matches++;
+            if (matches >= minMatches) return true;
+        }
+    }
+    return false;
+}
+
+function isSkillGrounded(skill, sourceLower) {
+    if (!skill || !sourceLower) return false;
+    // Strip parenthetical qualifiers like "JavaScript (ES6+)" -> "JavaScript"
+    const base = String(skill).replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+    if (!base) return false;
+    if (tokenMatchesSource(base, sourceLower)) return true;
+    // Handle ".js" variants like "React.js" vs "React" or "Node.js" vs "Node"
+    const withoutJs = base.replace(/\.js$/i, '');
+    if (withoutJs.length >= 2 && withoutJs !== base && tokenMatchesSource(withoutJs, sourceLower)) {
+        return true;
+    }
+    // Check meaningful tokens inside multi-word skills (e.g. "RESTful APIs" -> "rest" / "api")
+    const tokens = extractMeaningfulTokens(base);
+    if (tokens.length > 0 && tokens.some(tok => {
+        if (tokenMatchesSource(tok, sourceLower)) return true;
+        if (tok.endsWith('ful') && tok.length > 4 && tokenMatchesSource(tok.slice(0, -3), sourceLower)) return true;
+        if (tok.endsWith('s') && tok.length > 3 && tokenMatchesSource(tok.slice(0, -1), sourceLower)) return true;
+        return false;
+    })) {
+        return true;
+    }
+    return false;
+}
+
+function validateAndGroundResumeData(resumeData, { resume, selfDescription, authenticatedUser } = {}) {
+    const cleanResume = cleanCandidateField(resume);
+    const cleanSelfDesc = cleanCandidateField(selfDescription);
+    const candidateInput = [cleanResume, cleanSelfDesc].filter(Boolean).join('\n');
+    const sourceLower = candidateInput.toLowerCase();
+    const digitsInSource = candidateInput.replace(/\D/g, '');
+
+    const data = resumeData && typeof resumeData === 'object' ? { ...resumeData } : {};
+    const header = data.header && typeof data.header === 'object' ? { ...data.header } : {};
+
+    const authFullName = String(authenticatedUser?.fullName || '').trim();
+    const authEmail = String(authenticatedUser?.email || '').trim();
+
+    // 1. Header identity & contact grounding
+    const rawName = String(header.name || '').trim();
+    if (!rawName || PLACEHOLDER_NAMES_RE.test(rawName)) {
+        header.name = authFullName;
+    } else if (sourceLower) {
+        const nameTokens = rawName.toLowerCase().split(/\s+/).filter(w => w.length >= 2);
+        const matchesSource = nameTokens.some(w => tokenMatchesSource(w, sourceLower));
+        const matchesAuth = authFullName && rawName.toLowerCase() === authFullName.toLowerCase();
+        if (!matchesSource && !matchesAuth) {
+            header.name = authFullName;
+        }
+    } else {
+        header.name = authFullName;
+    }
+
+    const rawEmail = String(header.email || '').trim();
+    const safeCandidateEmail = sanitizeSafeEmail(rawEmail);
+    const safeAuthEmail = sanitizeSafeEmail(authEmail);
+    if (safeCandidateEmail) {
+        const emailInSource = sourceLower && sourceLower.includes(safeCandidateEmail.toLowerCase());
+        const emailIsAuth = safeAuthEmail && safeCandidateEmail.toLowerCase() === safeAuthEmail.toLowerCase();
+        header.email = (emailInSource || emailIsAuth) ? safeCandidateEmail : safeAuthEmail;
+    } else {
+        header.email = safeAuthEmail;
+    }
+
+    const rawPhone = String(header.phone || '').trim();
+    if (rawPhone) {
+        const phoneDigits = rawPhone.replace(/\D/g, '');
+        if (!phoneDigits || phoneDigits.length < 7 || !digitsInSource.includes(phoneDigits)) {
+            header.phone = '';
+        }
+    }
+
+    const rawLocation = String(header.location || '').trim();
+    if (rawLocation) {
+        if (/city,\s*state|remote\/hybrid|your city/i.test(rawLocation) || !hasGroundedOverlap(rawLocation, sourceLower, 1)) {
+            header.location = '';
+        }
+    }
+
+    const rawLinkedin = String(header.linkedin || '').trim();
+    if (rawLinkedin) {
+        const safeLinkedin = sanitizeSafeProfileUrl(rawLinkedin, 'linkedin');
+        const slug = extractProfileSlug(safeLinkedin, 'linkedin').toLowerCase();
+        if (!safeLinkedin || !slug || /your[-_ ]?(handle|profile|linkedin)|placeholder|example/i.test(slug) || !sourceLower.includes(slug)) {
+            header.linkedin = '';
+        } else {
+            header.linkedin = safeLinkedin;
+        }
+    }
+
+    const rawGithub = String(header.github || '').trim();
+    if (rawGithub) {
+        const safeGithub = sanitizeSafeProfileUrl(rawGithub, 'github');
+        const slug = extractProfileSlug(safeGithub, 'github').toLowerCase();
+        if (!safeGithub || !slug || /your[-_ ]?(handle|profile|github|username)|placeholder|example/i.test(slug) || !sourceLower.includes(slug)) {
+            header.github = '';
+        } else {
+            header.github = safeGithub;
+        }
+    }
+
+    data.header = header;
+
+    // If there is no candidate input at all, strip all generated claims cleanly
+    if (!sourceLower) {
+        data.summary = '';
+        data.objective = '';
+        data.skills = { languages: [], frameworks: [], databases: [], cloudDevOps: [], coreConcepts: [] };
+        data.technicalSkills = [];
+        data.workExperience = [];
+        data.projects = [];
+        data.education = [];
+        data.certifications = [];
+        data.certificates = [];
+        return data;
+    }
+
+    // 2. Skills grounding
+    if (data.skills && typeof data.skills === 'object' && !Array.isArray(data.skills)) {
+        const groundedSkills = {};
+        for (const [cat, list] of Object.entries(data.skills)) {
+            groundedSkills[cat] = Array.isArray(list)
+                ? list.filter(item => item && isSkillGrounded(item, sourceLower))
+                : [];
+        }
+        data.skills = groundedSkills;
+    }
+    if (Array.isArray(data.technicalSkills)) {
+        data.technicalSkills = data.technicalSkills.filter(item => item && isSkillGrounded(item, sourceLower));
+    }
+
+    // 3. Work Experience grounding
+    if (Array.isArray(data.workExperience)) {
+        data.workExperience = data.workExperience.filter(exp => {
+            if (!exp || typeof exp !== 'object') return false;
+            const company = String(exp.company || '').trim();
+            const role = String(exp.role || '').trim();
+            if (company && !/^(self[- ]?employed|freelance|independent)$/i.test(company)) {
+                return hasGroundedOverlap(company, sourceLower, 1);
+            }
+            const combined = [role, ...(Array.isArray(exp.bullets) ? exp.bullets : [])].join(' ');
+            return hasGroundedOverlap(combined, sourceLower, 1);
+        });
+    } else {
+        data.workExperience = [];
+    }
+
+    // 4. Projects grounding
+    if (Array.isArray(data.projects)) {
+        data.projects = data.projects.filter(proj => {
+            if (!proj || typeof proj !== 'object') return false;
+            const title = String(proj.title || '').trim();
+            if (hasGroundedOverlap(title, sourceLower, 1)) return true;
+            const combined = [proj.techStack || '', ...(Array.isArray(proj.bullets) ? proj.bullets : [])].join(' ');
+            return hasGroundedOverlap(combined, sourceLower, 2);
+        });
+    } else {
+        data.projects = [];
+    }
+
+    // 5. Education grounding
+    const hasEduContext = /(b\.?s\.?|b\.?tech|b\.?e\.?|b\.?a\.?|m\.?s\.?|m\.?tech|m\.?a\.?|ph\.?d|bachelor|master|diploma|university|college|institute|school|cgpa|gpa|graduat|degree)/i.test(sourceLower);
+    if (Array.isArray(data.education)) {
+        data.education = data.education.filter(edu => {
+            if (!edu || typeof edu !== 'object') return false;
+            const inst = String(edu.institution || '').trim();
+            const deg = String(edu.degree || '').trim();
+            if (inst && hasGroundedOverlap(inst, sourceLower, 1)) return true;
+            if (hasEduContext && deg && hasGroundedOverlap(deg, sourceLower, 1)) return true;
+            return false;
+        });
+    } else {
+        data.education = [];
+    }
+
+    // 6. Certifications grounding
+    const hasCertContext = /(certif|credential|license|badge|coursera|udemy|edx|aws\s+certified|azure\s+certified|google\s+certified)/i.test(sourceLower);
+    const filterCerts = (list) => (Array.isArray(list) ? list : []).filter(cert => {
+        const cStr = String(cert || '').trim();
+        if (!cStr) return false;
+        if (sourceLower.includes(cStr.toLowerCase())) return true;
+        const tokens = extractMeaningfulTokens(cStr);
+        if (tokens.length === 0) return false;
+        if (hasCertContext) {
+            return hasGroundedOverlap(cStr, sourceLower, 1);
+        }
+        // Without explicit certification context words in source, require >= 2 specific tokens (or all tokens if single-token cert)
+        const required = Math.min(2, tokens.length);
+        return hasGroundedOverlap(cStr, sourceLower, required);
+    });
+
+    if (Array.isArray(data.certifications)) {
+        data.certifications = filterCerts(data.certifications);
+    }
+    if (Array.isArray(data.certificates)) {
+        data.certificates = filterCerts(data.certificates);
+    }
+
+    return data;
+}
+
+async function getStructuredResumeData({ resume, selfDescription, jobDescription, authenticatedUser }) {
+    const cleanResume = cleanCandidateField(resume);
+    const cleanSelfDesc = cleanCandidateField(selfDescription);
+    const authFullName = String(authenticatedUser?.fullName || '').trim();
+    const authEmail = String(authenticatedUser?.email || '').trim();
+
+    const prompt = `You are a Principal Executive Resume Writer and Technical Career Editor.
+Your task is to organize ONLY the candidate's genuine background into an ATS-friendly structured JSON resume tailored to the Target Job Description.
+
+Authenticated Candidate Account:
+- Confirmed Full Name: ${authFullName || 'Not provided'}
+- Registered Email: ${authEmail || 'Not provided'}
 
 Candidate Resume Data:
-${resume || 'No prior resume provided'}
+${cleanResume || 'No prior resume provided'}
 
 Candidate Self-Description & Background:
-${selfDescription || 'No self description provided'}
+${cleanSelfDesc || 'No self description provided'}
 
-Target Job Description (Top Priority for Keyword Alignment):
+Target Job Description (For Keyword Prioritization Only — DO NOT claim skills or experience the candidate does not possess):
 ${jobDescription || 'No job description provided'}
 
-CRITICAL ATS COMPLIANCE INSTRUCTIONS:
-1. MAXIMIZE ATS SCORE (Target 90%+ Match):
-   - Analyze the target job description for core technical skills, frameworks, tools, architectures, and domain keywords.
-   - Weave these exact keywords organically into the candidate's Professional Summary, Technical Skills categories, and Work Experience / Project bullets.
-   - Do NOT invent companies or degrees that do not exist, but aggressively frame the candidate's actual projects, experience, and competencies to highlight exact matches with the job requirements.
-2. GOOGLE XYZ BULLET FORMULA:
-   - Every bullet in workExperience and projects MUST follow the formula: "Accomplished [X] as measured by [Y], by doing [Z]".
-   - Start EVERY bullet with an active, high-impact verb (e.g., Spearheaded, Architected, Engineered, Optimized, Delivered, Accelerated, Reduced, Overhauled, Orchestrated).
-   - Include realistic quantifiable metrics where possible (e.g. percentages, response latency, scale, throughput, efficiency gains).
-3. CATEGORIZED TECHNICAL SKILLS:
-   - Group skills into structured categories: Languages, Frameworks & Libraries, Databases & Storage, Cloud & DevOps, Architecture & Core Concepts.
+STRICT FACTUAL GROUNDING & ANTI-HALLUCINATION RULES:
+1. ZERO FABRICATION:
+   - Use ONLY companies, job titles, employment dates, projects, degrees, universities, GPAs, certifications, URLs, phone numbers, and skills explicitly supported by Candidate Resume Data, Candidate Self-Description, or Authenticated Candidate Account.
+   - NEVER invent employers, degrees, certifications, years of experience, or fake numeric metrics that are not supported by the candidate's input.
+   - NEVER copy skills or tools from the Target Job Description unless the candidate explicitly mentioned them.
+   - If the candidate has no work experience, return "workExperience": [].
+   - If the candidate has no projects, return "projects": [].
+   - If the candidate has no education entries, return "education": [].
+   - If the candidate has no certifications, return "certifications": [].
+2. IDENTITY & CONTACT FIELDS:
+   - Use the candidate's name ONLY if explicitly present in Candidate Resume Data, Candidate Self-Description, or Confirmed Full Name ("${authFullName}"). Otherwise leave "name" as "" (empty string). Never output "Your Name", "Full Name", or "John Doe", and NEVER derive a person's name from an email address or account handle.
+   - Use the candidate's email from their resume/self-description if present; otherwise use "${authEmail}".
+   - Leave phone, location, linkedin, and github as "" if not explicitly present in the candidate's input.
+3. STRONG PRESENTATION WITHOUT INVENTION:
+   - Rewrite existing candidate accomplishments concisely with active verbs while preserving strict truthfulness.
+   - Group ONLY the candidate's actual technical skills into categories.
 4. ZERO ATS RED FLAGS:
    - DO NOT include Date of Birth, photos, emojis, or graphic elements.
-   - Use clean, standard section names.
 
 Return ONLY a valid JSON object (no markdown formatting, no codeblock backticks, raw JSON only) matching this exact schema:
 {
   "header": {
-    "name": "Full Name",
-    "title": "Target Role Title (e.g., Senior Software Engineer)",
-    "location": "City, State / Country or Remote",
-    "phone": "Phone number or empty string",
-    "email": "Email address or empty string",
-    "linkedin": "LinkedIn profile link or handle",
-    "github": "GitHub / Portfolio link or handle"
+    "name": "Candidate name if explicitly provided, otherwise empty string",
+    "title": "Target or current role title grounded in candidate background",
+    "location": "Location from candidate input or empty string",
+    "phone": "Phone number from candidate input or empty string",
+    "email": "Candidate email or empty string",
+    "linkedin": "LinkedIn URL/handle from candidate input or empty string",
+    "github": "GitHub URL/handle from candidate input or empty string"
   },
-  "summary": "3-4 sentence high-impact professional summary tailored to the target role. Highlight years of experience, core technical stack, and demonstrable record of architectural impact.",
+  "summary": "Concise 2-3 sentence summary strictly reflecting only the candidate's actual background and verified skills.",
   "skills": {
-    "languages": ["JavaScript (ES6+)", "TypeScript", "Python", "SQL"],
-    "frameworks": ["React.js", "Node.js", "Express.js", "Redux Toolkit", "Next.js"],
-    "databases": ["MongoDB", "PostgreSQL", "Redis"],
-    "cloudDevOps": ["AWS (S3, EC2)", "Docker", "CI/CD", "Git/GitHub"],
-    "coreConcepts": ["RESTful APIs", "Microservices", "System Design", "Agile/Scrum"]
+    "languages": [],
+    "frameworks": [],
+    "databases": [],
+    "cloudDevOps": [],
+    "coreConcepts": []
   },
   "workExperience": [
     {
-      "role": "Role Title",
-      "company": "Company Name",
-      "location": "City, State or Remote",
-      "startDate": "Month Year",
-      "endDate": "Month Year or Present",
-      "bullets": [
-        "Accomplished [X] as measured by [Y], by doing [Z]"
-      ]
+      "role": "",
+      "company": "",
+      "location": "",
+      "startDate": "",
+      "endDate": "",
+      "bullets": []
     }
   ],
   "projects": [
     {
-      "title": "Project Title",
-      "techStack": "React, Node.js, MongoDB, TypeScript",
-      "startDate": "Month Year",
-      "endDate": "Month Year",
-      "bullets": [
-        "Accomplished [X] as measured by [Y], by doing [Z]"
-      ]
+      "title": "",
+      "techStack": "",
+      "startDate": "",
+      "endDate": "",
+      "bullets": []
     }
   ],
   "education": [
     {
-      "degree": "B.S. in Computer Science",
-      "institution": "University / Institution Name",
-      "location": "City, State",
-      "startDate": "Year",
-      "endDate": "Year",
-      "score": "CGPA: 8.5/10 or GPA: 3.8/4.0 or honors"
+      "degree": "",
+      "institution": "",
+      "location": "",
+      "startDate": "",
+      "endDate": "",
+      "score": ""
     }
   ],
-  "certifications": [
-    "AWS Certified Solutions Architect",
-    "Meta Front-End Developer"
-  ]
+  "certifications": []
 }`
 
     let resumeData
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        })
-
-        const response = await withRetry(() => model.generateContent(prompt))
-
+        const response = await generateAiContent(prompt);
         if (!response || !response.response) {
-            throw new Error("Invalid response from Gemini API")
+            throw new Error("Invalid response from Gemini API");
         }
-
-        const text = response.response.text()
-
-        // Extract JSON from the response
-        const jsonMatch = text.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) {
-            throw new Error("Could not extract JSON from response")
-        }
-
-        resumeData = JSON.parse(jsonMatch[0])
-        if (!resumeData.header || !resumeData.header.name) {
-            throw new Error("Response missing required header.name field")
+        const text = response.response.text();
+        resumeData = parseAiJsonResponse(text);
+        if (!resumeData || typeof resumeData !== 'object' || !resumeData.header) {
+            throw new Error("Response missing required resume structure");
         }
     } catch (aiErr) {
         // Don't fail the whole feature if Gemini is over quota / down.
         // Fall back to a clean parser so the user still gets an ATS resume.
         console.warn("⚠️ Gemini resume generation failed, using fallback parser:", aiErr.message)
-        resumeData = buildFallbackResumeData({ resume, selfDescription, jobDescription })
+        resumeData = buildFallbackResumeData({ resume, selfDescription, jobDescription, authenticatedUser })
     }
 
-    return resumeData
+    return validateAndGroundResumeData(resumeData, { resume, selfDescription, authenticatedUser })
 }
 
-async function generateResumePdf({ resume, selfDescription, jobDescription }) {
+async function generateResumePdf({ resume, selfDescription, jobDescription, authenticatedUser }) {
     try {
-        const resumeData = await getStructuredResumeData({ resume, selfDescription, jobDescription })
+        const resumeData = await getStructuredResumeData({ resume, selfDescription, jobDescription, authenticatedUser })
         const html = renderResumeHtml(resumeData)
         // Try Puppeteer first (nicer layout). If Chrome is missing or Puppeteer
         // fails for any reason, fall back to a pure-Node PDF generator so the
@@ -499,21 +950,22 @@ function splitOnKnownTerms(text, multiWordTerms) {
     return out
 }
 
-function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
-    const sd = (selfDescription || '').trim()
-    const resumeText = (resume || '').trim()
+function buildFallbackResumeData({ resume, selfDescription, jobDescription, authenticatedUser } = {}) {
+    const sd = cleanCandidateField(selfDescription)
+    const resumeText = cleanCandidateField(resume)
     const jd = (jobDescription || '').trim()
-    const allText = [sd, resumeText, jd].filter(Boolean).join('\n')
+    // Only extract personal facts, contacts, and skills from candidate's own input — NEVER from JD
+    const candidateText = [sd, resumeText].filter(Boolean).join('\n')
 
     // ---------- Header ----------
     let name = ''
-    // Try "My name is X" / "I am X" / "I'm X"
-    const nameMatch = (sd + ' ' + resumeText).match(
-        /(?:my name is|i am|i'm|name\s*[:\-])\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})/
+    // Try "My name is X" / "I am X" / "I'm X" / "Name: X"
+    const nameMatch = candidateText.match(
+        /(?:my name is|name\s*[:\-])\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})/
     )
     if (nameMatch) name = nameMatch[1]
     // Fall back: first 2-3 ALL-CAPS words at the very top of the resume (common in Indian resumes)
-    if (!name) {
+    if (!name && resumeText) {
         const firstLines = resumeText.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 3)
         for (const line of firstLines) {
             const upper = line.match(/^([A-Z][A-Z\s.&-]{2,})$/)
@@ -528,30 +980,13 @@ function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
             }
         }
     }
-    // Fall back: first 2-3 capitalized words at start of self description
-    if (!name) {
-        const cap = sd.split(/\r?\n/)[0]?.match(/^([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})/)
-        if (cap) name = cap[1]
-    }
-    // Fall back: derive from email local-part
-    if (!name) {
-        const emailIn = allText.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)
-        if (emailIn) {
-            const local = emailIn[0].split('@')[0].replace(/[._-]+/g, ' ').replace(/\d+/g, '').trim()
-            // Only use this if the local part looks like a real name (>=2 words OR a known-valid
-            // single word that's clearly alphabetic, not a code like "bch" or "test").
-            const words = local.split(/\s+/).filter(Boolean)
-            if (words.length >= 2 && words.every(w => /^[a-zA-Z]{2,}$/.test(w))) {
-                name = words.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
-            }
-        }
-    }
-    if (!name) name = 'Your Name'
+    if (!name) name = String(authenticatedUser?.fullName || '').trim()
 
-    const emailMatch = allText.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)
-    // Phone: must start with + or ( and contain at least 10 digits, no letters
-    const phoneMatch = allText.match(/(?:\+\d{1,3}[\s-]?)?\(?\d{3,5}\)?[\s.-]?\d{3,5}[\s.-]?\d{3,5}/)
-    const linkedinMatch = allText.match(/(?:linkedin\.com\/in\/|linkedin\s*[:\-]\s*)([\w-]+)/i)
+    const emailMatch = candidateText.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)
+    const resolvedEmail = emailMatch ? emailMatch[0] : String(authenticatedUser?.email || '').trim()
+    // Phone: must start with + or ( and contain at least 10 digits, no letters (from candidate text only)
+    const phoneMatch = candidateText.match(/(?:\+\d{1,3}[\s-]?)?\(?\d{3,5}\)?[\s.-]?\d{3,5}[\s.-]?\d{3,5}/)
+    const linkedinMatch = candidateText.match(/(?:linkedin\.com\/in\/|linkedin\s*[:\-]\s*)([\w-]+)/i)
 
     // ---------- Parse resume into sections ----------
     // The fallback parser works on line-delimited input. If `resume` is one big
@@ -737,7 +1172,7 @@ function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
             techSet.add(techAliases[lower] || t)
         }
     }
-    const haystack = allText.toLowerCase()
+    const haystack = candidateText.toLowerCase()
     for (const kw of techKeywords) {
         const re = new RegExp('(?:^|[^a-z0-9])' + kw.toLowerCase().replace(/[.+]/g, '\\$&') + '(?:[^a-z0-9]|$)', 'i')
         if (re.test(haystack)) techSet.add(kw)
@@ -783,9 +1218,15 @@ function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
     let objective = ''
     if (buckets['Objective'] && buckets['Objective'].length) {
         objective = buckets['Objective'].join(' ')
-    } else {
+    } else if (buckets['Summary'] && buckets['Summary'].length) {
+        objective = buckets['Summary'].join(' ')
+    } else if (sd) {
+        objective = sd
+    } else if (candidateText) {
         const jdFirst = jd.split(/\r?\n/)[0] || ''
-        objective = `To contribute strong technical and analytical skills to a ${jdFirst || 'suitable'} role, while continuing to grow as a professional.`
+        objective = jdFirst
+            ? `Candidate targeting ${jdFirst} opportunities based on verified background.`
+            : ''
     }
 
     return {
@@ -794,7 +1235,7 @@ function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
             location: '',
             phone: phoneMatch ? phoneMatch[0] : '',
             dob: '',
-            email: emailMatch ? emailMatch[0] : '',
+            email: resolvedEmail,
             linkedin: linkedinMatch ? (linkedinMatch[1] ? `linkedin.com/in/${linkedinMatch[1]}` : 'LinkedIn') : '',
         },
         objective,
@@ -817,23 +1258,25 @@ function buildFallbackResumeData({ resume, selfDescription, jobDescription }) {
  * ATS parsers (Workday, Taleo, Greenhouse, Lever, iCIMS), and Google XYZ formula bullets.
  */
 function renderResumeHtml(d) {
-    const escape = (s) => String(s || '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+    const escape = escapeHtmlText;
 
     const h = d.header || {};
     const contactParts = [];
-    if (h.email) contactParts.push(`<a href="mailto:${escape(h.email)}" style="color: inherit; text-decoration: none;">${escape(h.email)}</a>`);
+    const safeEmail = sanitizeSafeEmail(h.email);
+    if (safeEmail) {
+        contactParts.push(`<a href="${escapeHtmlAttr(`mailto:${safeEmail}`)}" style="color: inherit; text-decoration: none;">${escape(safeEmail)}</a>`);
+    }
     if (h.phone) contactParts.push(escape(h.phone));
     if (h.location) contactParts.push(escape(h.location));
-    if (h.linkedin) {
-        const cleanLi = h.linkedin.replace(/^https?:\/\/(www\.)?linkedin\.com\/in\/?/, '').replace(/\/$/, '');
-        contactParts.push(`<a href="${escape(h.linkedin.startsWith('http') ? h.linkedin : 'https://linkedin.com/in/' + cleanLi)}" style="color: #2563eb; text-decoration: none;">linkedin.com/in/${escape(cleanLi)}</a>`);
+    const safeLinkedinUrl = sanitizeSafeProfileUrl(h.linkedin, 'linkedin');
+    if (safeLinkedinUrl) {
+        const cleanLi = extractProfileSlug(safeLinkedinUrl, 'linkedin');
+        contactParts.push(`<a href="${escapeHtmlAttr(safeLinkedinUrl)}" style="color: #2563eb; text-decoration: none;">linkedin.com/in/${escape(cleanLi)}</a>`);
     }
-    if (h.github) {
-        const cleanGh = h.github.replace(/^https?:\/\/(www\.)?github\.com\/?/, '').replace(/\/$/, '');
-        contactParts.push(`<a href="${escape(h.github.startsWith('http') ? h.github : 'https://github.com/' + cleanGh)}" style="color: #2563eb; text-decoration: none;">github.com/${escape(cleanGh)}</a>`);
+    const safeGithubUrl = sanitizeSafeProfileUrl(h.github, 'github');
+    if (safeGithubUrl) {
+        const cleanGh = extractProfileSlug(safeGithubUrl, 'github');
+        contactParts.push(`<a href="${escapeHtmlAttr(safeGithubUrl)}" style="color: #2563eb; text-decoration: none;">github.com/${escape(cleanGh)}</a>`);
     }
 
     const sectionTitle = (title) => `
@@ -946,6 +1389,7 @@ function renderResumeHtml(d) {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="${escapeHtmlAttr(RESUME_PDF_CSP)}" />
 <title>${escape(h.name || 'Candidate Resume')}</title>
 <style>
     @page {
@@ -973,7 +1417,7 @@ function renderResumeHtml(d) {
 
     <!-- Header (100% ATS-Compliant: Clean text, zero emojis/tables) -->
     <header style="text-align: center; margin-bottom: 8px;">
-        <h1 style="margin: 0; font-size: 22pt; font-weight: 800; letter-spacing: 0.5px; color: #0f172a; text-transform: uppercase;">${escape(h.name || 'Your Name')}</h1>
+        ${h.name ? `<h1 style="margin: 0; font-size: 22pt; font-weight: 800; letter-spacing: 0.5px; color: #0f172a; text-transform: uppercase;">${escape(h.name)}</h1>` : ''}
         ${h.title ? `<div style="font-size: 11pt; font-weight: 600; color: #2563eb; margin: 2px 0 4px 0; letter-spacing: 0.3px;">${escape(h.title)}</div>` : ''}
         ${contactParts.length ? `<div style="font-size: 9.5pt; color: #475569; margin-top: 3px; line-height: 1.4;">${contactParts.join(' &nbsp;|&nbsp; ')}</div>` : ''}
     </header>
@@ -1088,18 +1532,23 @@ function generateSimplePdfFromResumeData(d) {
 
     // === Header ===
     const h = d.header || {}
-    drawLine(h.name || 'Your Name', { fontSize: 20, bold: true, align: 'center' })
+    if (h.name) {
+        drawLine(h.name, { fontSize: 20, bold: true, align: 'center' })
+    }
     if (h.title) {
         drawSpacer(2)
         drawLine(h.title, { fontSize: 10, bold: true, align: 'center' })
     }
     drawSpacer(3)
     const contactParts = []
-    if (h.email) contactParts.push(h.email)
+    const safeEmail = sanitizeSafeEmail(h.email)
+    const safeLinkedin = sanitizeSafeProfileUrl(h.linkedin, 'linkedin')
+    const safeGithub = sanitizeSafeProfileUrl(h.github, 'github')
+    if (safeEmail) contactParts.push(safeEmail)
     if (h.phone) contactParts.push(h.phone)
     if (h.location) contactParts.push(h.location)
-    if (h.linkedin) contactParts.push(h.linkedin)
-    if (h.github) contactParts.push(h.github)
+    if (safeLinkedin) contactParts.push(safeLinkedin)
+    if (safeGithub) contactParts.push(safeGithub)
     if (contactParts.length) drawLine(contactParts.join('  |  '), { fontSize: 8.5, align: 'center' })
     drawSpacer(6)
 
@@ -1235,52 +1684,66 @@ function generateSimplePdfFromResumeData(d) {
  * Dynamically evaluate a structured resume against ATS standards and target Job Description
  */
 function calculateAtsScore({ resumeData, jobDescription = '' }) {
-    if (!resumeData) {
+    if (!resumeData || typeof resumeData !== 'object') {
         return {
-            totalScore: 85,
+            totalScore: null,
+            status: 'insufficient_data',
+            message: 'Insufficient resume data to calculate an ATS score.',
             breakdown: {
-                layout: { score: 10, max: 10, pass: true, detail: "Single-Column FAANG Standard" },
-                keywords: { score: 25, max: 30, pass: true, detail: "Core skills aligned" },
-                xyzFormula: { score: 22, max: 25, pass: true, detail: "Quantifiable impact metrics" },
-                sections: { score: 15, max: 15, pass: true, detail: "All core sections present" },
-                parseSafety: { score: 10, max: 10, pass: true, detail: "0 Tables, 0 Columns, 0 Emojis" },
-                actionVerbs: { score: 10, max: 10, pass: true, detail: "Active verbs applied" }
+                layout: { title: "Layout", desc: "No structured resume data available", pass: false },
+                xyzFormula: { title: "Impact Metrics", desc: "No experience bullets provided", pass: false },
+                parseSafety: { title: "Parse Safety", desc: "Awaiting resume content", pass: false },
+                keywords: { title: "Skill Taxonomy", desc: "0 Target Skills Matched", pass: false }
             }
         };
     }
 
     let keywordScore = 0;
     const jdLower = (jobDescription || '').toLowerCase();
-    
+
     // 1. Keyword alignment with target job
     const allCandidateSkills = [];
-    if (resumeData.skills && typeof resumeData.skills === 'object') {
+    if (resumeData.skills && typeof resumeData.skills === 'object' && !Array.isArray(resumeData.skills)) {
         Object.values(resumeData.skills).forEach(val => {
             if (Array.isArray(val)) allCandidateSkills.push(...val);
         });
     } else if (Array.isArray(resumeData.technicalSkills)) {
         allCandidateSkills.push(...resumeData.technicalSkills);
     }
-    
+
     let matchedKeywords = 0;
-    const sampleKeywords = allCandidateSkills.map(s => s.toLowerCase().trim()).filter(s => s.length > 2);
+    const sampleKeywords = allCandidateSkills
+        .map(s => String(s || '').replace(/\s*\([^)]*\)/g, '').toLowerCase().trim())
+        .filter(s => s.length >= 2);
+
     if (sampleKeywords.length > 0) {
-        sampleKeywords.forEach(k => {
-            if (jdLower.includes(k)) matchedKeywords++;
-        });
-        const matchRatio = jdLower ? Math.min(1, (matchedKeywords + 3) / Math.max(4, sampleKeywords.length * 0.45)) : 0.92;
-        keywordScore = Math.round(matchRatio * 30);
+        if (jdLower) {
+            sampleKeywords.forEach(k => {
+                const withoutJs = k.replace(/\.js$/i, '');
+                if (jdLower.includes(k) || (withoutJs.length >= 2 && jdLower.includes(withoutJs))) {
+                    matchedKeywords++;
+                }
+            });
+            const matchRatio = Math.min(1, matchedKeywords / Math.max(4, sampleKeywords.length * 0.6));
+            keywordScore = Math.round(matchRatio * 30);
+        } else {
+            keywordScore = Math.round(Math.min(1, sampleKeywords.length / 6) * 20);
+        }
     } else {
-        keywordScore = 24;
+        keywordScore = 0;
     }
 
     // 2. Google XYZ formula (quantifiable metrics in bullets)
     const allBullets = [];
     (resumeData.workExperience || []).forEach(w => {
-        (w.bullets || []).forEach(b => allBullets.push(b));
+        (w.bullets || []).forEach(b => {
+            if (String(b || '').trim()) allBullets.push(String(b).trim());
+        });
     });
     (resumeData.projects || []).forEach(p => {
-        (p.bullets || []).forEach(b => allBullets.push(b));
+        (p.bullets || []).forEach(b => {
+            if (String(b || '').trim()) allBullets.push(String(b).trim());
+        });
     });
 
     let quantifiedCount = 0;
@@ -1290,38 +1753,80 @@ function calculateAtsScore({ resumeData, jobDescription = '' }) {
 
     allBullets.forEach(b => {
         if (metricRegex.test(b)) quantifiedCount++;
-        if (strongVerbsRegex.test(b.trim())) strongVerbCount++;
+        if (strongVerbsRegex.test(b)) strongVerbCount++;
     });
 
-    const bulletTotal = Math.max(1, allBullets.length);
-    const xyzRatio = quantifiedCount / bulletTotal;
-    const xyzScore = Math.min(25, Math.max(16, Math.round(xyzRatio * 25 + 4)));
+    const bulletTotal = allBullets.length;
+    const xyzRatio = bulletTotal > 0 ? quantifiedCount / bulletTotal : 0;
+    const xyzScore = bulletTotal > 0 ? Math.min(25, Math.round(xyzRatio * 25)) : 0;
 
-    const verbRatio = strongVerbCount / bulletTotal;
-    const verbScore = Math.min(15, Math.max(10, Math.round(verbRatio * 15 + 3)));
+    const verbRatio = bulletTotal > 0 ? strongVerbCount / bulletTotal : 0;
+    const verbScore = bulletTotal > 0 ? Math.min(15, Math.round(verbRatio * 15)) : 0;
 
-    // 3. Section Completeness (Header, Summary, Skills, Experience, Education)
+    // 3. Section Completeness (Header, Summary, Skills, Experience/Projects, Education)
     let sectionScore = 0;
     const h = resumeData.header || {};
-    if (h.name) sectionScore += 3;
-    if (h.email || h.phone) sectionScore += 3;
-    if (resumeData.summary || resumeData.objective) sectionScore += 4;
+    const summaryText = String(resumeData.summary || resumeData.objective || '').trim();
+    const hasEducation = (resumeData.education || []).some(e => e && (e.degree || e.institution));
+
+    if (String(h.name || '').trim()) sectionScore += 3;
+    if (String(h.email || '').trim() || String(h.phone || '').trim()) sectionScore += 3;
+    if (summaryText.length >= 30) sectionScore += 4;
     if (allCandidateSkills.length > 0) sectionScore += 4;
-    if ((resumeData.workExperience || []).length > 0 || (resumeData.projects || []).length > 0) sectionScore += 3;
-    if ((resumeData.education || []).length > 0) sectionScore += 3;
+    if (bulletTotal > 0) sectionScore += 3;
+    if (hasEducation) sectionScore += 3;
 
-    // 4. Parse Safety
-    let parseSafetyScore = 10;
+    const hasSubstantiveContent = Boolean(
+        summaryText ||
+        allCandidateSkills.length > 0 ||
+        (resumeData.workExperience || []).length > 0 ||
+        (resumeData.projects || []).length > 0 ||
+        (resumeData.education || []).length > 0
+    );
 
-    const total = Math.min(98, Math.max(82, keywordScore + xyzScore + verbScore + sectionScore + parseSafetyScore - 5));
+    if (!hasSubstantiveContent) {
+        return {
+            totalScore: null,
+            status: 'insufficient_data',
+            message: 'Insufficient candidate resume content to compute a meaningful ATS score.',
+            breakdown: {
+                layout: { title: "Layout", desc: "Single Column (Harvard Standard)", pass: true },
+                xyzFormula: { title: "Impact Metrics", desc: "0 measurable accomplishment bullets found", pass: false },
+                parseSafety: { title: "Parse Safety", desc: "Insufficient content to score", pass: false },
+                keywords: { title: "Skill Taxonomy", desc: "0 candidate skills verified", pass: false }
+            }
+        };
+    }
+
+    // 4. Parse Safety (awarded only when structured contact + experience/skills exist cleanly)
+    const hasContactOrName = Boolean(String(h.name || '').trim() || String(h.email || '').trim() || String(h.phone || '').trim());
+    const parseSafetyScore = (hasContactOrName && (bulletTotal > 0 || allCandidateSkills.length > 0)) ? 10 : 0;
+
+    const total = Math.min(100, Math.max(0, keywordScore + xyzScore + verbScore + sectionScore + parseSafetyScore));
 
     return {
         totalScore: total,
+        status: total >= 75 ? 'strong' : total >= 45 ? 'moderate' : 'needs_work',
+        message: null,
         breakdown: {
-            layout: { title: "Layout", desc: "Single Column (FAANG/Ivy)", pass: true },
-            xyzFormula: { title: "Impact Metrics", desc: `${Math.round(xyzRatio * 100)}% Google XYZ Formula`, pass: true },
-            parseSafety: { title: "Parse Safety", desc: "0 Tables, 0 Columns, 0 Emojis", pass: true },
-            keywords: { title: "Skill Taxonomy", desc: `${matchedKeywords || allCandidateSkills.length} Target Skills Matched`, pass: true }
+            layout: { title: "Layout", desc: "Single Column (Harvard Standard)", pass: true },
+            xyzFormula: {
+                title: "Impact Metrics",
+                desc: bulletTotal > 0 ? `${Math.round(xyzRatio * 100)}% quantifiable bullets (${quantifiedCount}/${bulletTotal})` : "No experience/project bullets provided",
+                pass: bulletTotal > 0 && xyzRatio >= 0.4
+            },
+            parseSafety: {
+                title: "Parse Safety",
+                desc: parseSafetyScore === 10 ? "0 Tables, 0 Columns, 0 Emojis" : "Missing structured contact header or bullet/skill entries",
+                pass: parseSafetyScore === 10
+            },
+            keywords: {
+                title: "Skill Taxonomy",
+                desc: jdLower
+                    ? `${matchedKeywords} of ${sampleKeywords.length} skills matched JD`
+                    : `${sampleKeywords.length} verified skills listed`,
+                pass: jdLower ? matchedKeywords > 0 : sampleKeywords.length > 0
+            }
         }
     };
 }
@@ -1330,7 +1835,8 @@ function calculateAtsScore({ resumeData, jobDescription = '' }) {
  * Evaluates a spoken/written answer during an AI Voice Mock Interview session.
  * Tailored to specific interviewer personas with dynamic follow-up questioning.
  */
-async function evaluateMockAnswer({ persona = 'bar_raiser', question, answer, history = [], targetRole = 'Software Engineer' }) {
+async function evaluateMockAnswer({ persona = 'bar_raiser', question, answer, history = [], targetRole = '' }) {
+    const cleanRole = String(targetRole || '').trim();
     const personaDescriptions = {
         bar_raiser: "A strict FAANG Principal Bar Raiser. You demand deep technical precision, architectural trade-offs, edge-case analysis, and quantifiable business impact. You are respectful but relentless.",
         startup_founder: "A high-velocity YC Startup Founder. You look for speed, bias for action, extreme ownership, full-stack problem solving, and zero ego.",
@@ -1341,7 +1847,7 @@ async function evaluateMockAnswer({ persona = 'bar_raiser', question, answer, hi
 
     const prompt = `You are an AI conducting a live mock interview.
 Your Persona: ${activePersonaDesc}
-Candidate's Target Role: ${targetRole}
+Candidate's Target Role: ${cleanRole || 'Not specified — evaluate strictly from the question and answer without assuming a specific role'}
 
 Current Question Asked: "${question}"
 Candidate's Spoken Answer: "${answer}"
@@ -1362,32 +1868,22 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return {
-                    score: typeof parsed.score === 'number' ? parsed.score : 80,
-                    verdict: parsed.verdict || "Solid Technical Response",
-                    strengths: Array.isArray(parsed.strengths) ? parsed.strengths : ["Clear high-level explanation"],
-                    improvements: Array.isArray(parsed.improvements) ? parsed.improvements : ["Add more quantifiable metrics"],
-                    deliveryInsight: parsed.deliveryInsight || "Good direct answer; maintain steady pacing.",
-                    interviewerReaction: parsed.interviewerReaction || "The interviewer notes down your points thoughtfully.",
-                    followUpQuestion: parsed.followUpQuestion || "How would your design scale if traffic suddenly increased 10x?"
-                };
-            }
+        const parsed = parseAiJsonResponse(text);
+        if (parsed) {
+            return {
+                score: typeof parsed.score === 'number' ? parsed.score : 80,
+                verdict: parsed.verdict || "Solid Technical Response",
+                strengths: Array.isArray(parsed.strengths) ? parsed.strengths : ["Clear high-level explanation"],
+                improvements: Array.isArray(parsed.improvements) ? parsed.improvements : ["Add more quantifiable metrics"],
+                deliveryInsight: parsed.deliveryInsight || "Good direct answer; maintain steady pacing.",
+                interviewerReaction: parsed.interviewerReaction || "The interviewer notes down your points thoughtfully.",
+                followUpQuestion: parsed.followUpQuestion || "How would your design scale if traffic suddenly increased 10x?"
+            };
         }
     } catch (err) {
-        console.error("Gemini evaluateMockAnswer error:", err);
+        console.error("Gemini evaluateMockAnswer error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback if AI is rate-limited
@@ -1412,7 +1908,8 @@ Respond ONLY with a valid JSON object matching this schema:
  * Grades a behavioral interview response using the STAR method framework
  * (Situation, Task, Action, Result) and Google XYZ formula rewriter.
  */
-async function gradeStarAnswer({ question, answer, targetRole = 'Software Engineer' }) {
+async function gradeStarAnswer({ question, answer, targetRole = '' }) {
+    const cleanRole = String(targetRole || '').trim();
     // Count "I" vs "We" occurrences locally for ownership telemetry
     const iMatches = (answer.match(/\b(I|my|mine|myself)\b/gi) || []).length;
     const weMatches = (answer.match(/\b(we|our|us|team)\b/gi) || []).length;
@@ -1420,7 +1917,7 @@ async function gradeStarAnswer({ question, answer, targetRole = 'Software Engine
     const iRatio = totalPronouns > 0 ? Math.round((iMatches / totalPronouns) * 100) : 70;
 
     const prompt = `You are a Principal Leadership Bar Raiser evaluating a candidate's behavioral interview answer using the rigorous STAR framework (Situation, Task, Action, Result) and Google's XYZ formula.
-Candidate's Target Role: ${targetRole}
+Candidate's Target Role: ${cleanRole || 'Not specified — evaluate strictly from the question and answer without assuming a specific role'}
 
 Question Asked: "${question}"
 Candidate's Response: "${answer}"
@@ -1468,21 +1965,12 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return {
-                    totalScore: typeof parsed.totalScore === 'number' ? parsed.totalScore : 82,
+        const parsed = parseAiJsonResponse(text);
+        if (parsed) {
+            return {
+                totalScore: typeof parsed.totalScore === 'number' ? parsed.totalScore : 82,
                     starBreakdown: parsed.starBreakdown || {
                         situation: { percentage: 15, text: "Context provided", assessment: "Balanced setup." },
                         task: { percentage: 15, text: "Problem outlined", assessment: "Clear responsibility." },
@@ -1503,9 +1991,8 @@ Respond ONLY with a valid JSON object matching this schema:
                     ]
                 };
             }
-        }
-    } catch (err) {
-        console.error("Gemini gradeStarAnswer error:", err);
+        } catch (err) {
+        console.error("Gemini gradeStarAnswer error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback
@@ -1537,25 +2024,28 @@ Respond ONLY with a valid JSON object matching this schema:
  * and provides counter-offer scripts and tactical advice.
  */
 async function simulateSalaryNegotiation({
-    role = 'Software Engineer',
-    location = 'San Francisco, CA / Remote',
-    yoe = 4,
+    role = '',
+    location = '',
+    yoe = 0,
     currentOffer = {},
     userMessage = '',
-    history = []
+    history = [],
+    candidateName = ''
 }) {
-    const base = Number(currentOffer.base) || 150000;
+    const base = Number(currentOffer.base) || 0;
     const bonus = Number(currentOffer.bonus) || 0;
     const equity = Number(currentOffer.equity) || 0;
     const signon = Number(currentOffer.signon) || 0;
     const totalComp = base + (base * (bonus / 100)) + equity + signon;
+    const signOffName = candidateName ? String(candidateName).trim() : '[Your Name]';
 
     const prompt = `You are a Principal Compensation Consultant and Expert Tech Recruiter at a Tier-1 tech company.
 The candidate has received an offer and is negotiating their compensation.
 
 Context:
+Candidate Name: ${candidateName || 'Not provided'}
 Role: ${role}
-Location: ${location}
+Location: ${location || 'Not specified'}
 Years of Experience: ${yoe}
 Current Candidate Offer:
 - Base: $${base}
@@ -1571,13 +2061,13 @@ Negotiation History so far:
 ${history.map((h, i) => `Round ${i+1}: Candidate: "${h.candidate}" | Recruiter: "${h.recruiter}"`).join('\n') || 'First round of negotiation'}
 
 Your Task:
-1. Provide accurate, realistic market benchmark percentiles (P25, P50, P75, P90 Total Comp) for this role and YOE.
+1. Provide accurate, realistic market benchmark percentiles (P25, P50, P75, P90 Total Comp) for this role, location, and YOE.
 2. Play the role of the Recruiter: Respond realistically. If the candidate makes a strong case, budge slightly or offer alternative levers (e.g. sign-on bonus or equity refreshers). If they are demanding or lack leverage, firmly defend the band.
 3. Score the candidate's negotiation tactics:
    - firmnessScore (0-100)
    - goodwillScore (0-100: how well they maintain warm professional relationship)
    - recruiterWillingness ("Low" | "Medium" | "High")
-4. Provide an executive-grade Counter-Offer Email Draft with exact polite, high-leverage wording.
+4. Provide an executive-grade Counter-Offer Email Draft with exact polite, high-leverage wording. Sign off using "${signOffName}".
 5. Provide 2-3 strategic next moves.
 
 Respond ONLY with a valid JSON object matching this schema:
@@ -1600,7 +2090,7 @@ Respond ONLY with a valid JSON object matching this schema:
   },
   "counterOfferEmailDraft": {
     "subject": "<Compelling, polite subject line>",
-    "body": "<Complete, polished email text ready to send, including placeholders for [Hiring Manager/Recruiter] and specific numbers>"
+    "body": "<Complete, polished email text ready to send, including placeholder for [Recruiter Name] and signed off as ${signOffName}>"
   },
   "recommendedNextMoves": [
     "<strategic advice 1>",
@@ -1609,28 +2099,26 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return parsed;
+        const parsed = parseAiJsonResponse(text);
+        if (parsed) {
+            if (candidateName && parsed.counterOfferEmailDraft) {
+                if (parsed.counterOfferEmailDraft.subject) {
+                    parsed.counterOfferEmailDraft.subject = parsed.counterOfferEmailDraft.subject.replace(/\[Your Name\]/gi, signOffName);
+                }
+                if (parsed.counterOfferEmailDraft.body) {
+                    parsed.counterOfferEmailDraft.body = parsed.counterOfferEmailDraft.body.replace(/\[Your Name\]/gi, signOffName);
+                }
             }
+            return parsed;
         }
     } catch (err) {
-        console.error("Gemini simulateSalaryNegotiation error:", err);
+        console.error("Gemini simulateSalaryNegotiation error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback
-    const estP50 = Math.round(140000 + (yoe * 12000));
+    const estP50 = Math.round(Math.max(base, 100000) + (yoe * 10000));
     return {
         marketBenchmark: {
             currency: "USD",
@@ -1641,7 +2129,7 @@ Respond ONLY with a valid JSON object matching this schema:
             totalCompensationOffer: Math.round(totalComp),
             percentileRank: totalComp < estP50 ? "P40 (Slightly below market median)" : "P65 (Competitive market rate)"
         },
-        recruiterResponse: "Thank you for being transparent about your expectations. While our base salary bands are strictly tied to team equity and leveling, I can speak with the compensation committee to see if we can increase the sign-on bonus by $10,000 or allocate an additional equity grant to bridge the gap.",
+        recruiterResponse: "Thank you for being transparent about your expectations. While our base salary bands are strictly tied to team equity and leveling, I can speak with the compensation committee to see if we can increase the sign-on bonus or allocate an additional equity grant to bridge the gap.",
         negotiationTactics: {
             firmnessScore: 82,
             goodwillScore: 88,
@@ -1649,8 +2137,8 @@ Respond ONLY with a valid JSON object matching this schema:
             critique: "You maintained a collaborative tone while anchoring your value to concrete market benchmarks."
         },
         counterOfferEmailDraft: {
-            subject: `Excitement regarding ${role} Offer & Compensation Alignment - [Your Name]`,
-            body: `Dear [Recruiter Name],\n\nThank you so much for extending the offer for the ${role} position. I am genuinely thrilled about the opportunity to contribute to the team's mission.\n\nAfter reviewing the full compensation package against current market data and my recent experience leading high-impact initiatives, I would be ready to sign immediately if we could bring the base salary to $${Math.round(base * 1.1).toLocaleString()} or adjust the sign-on bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this. I look forward to finalizing our partnership.\n\nWarm regards,\n[Your Name]`
+            subject: `Excitement regarding ${role} Offer & Compensation Alignment - ${signOffName}`,
+            body: `Dear [Recruiter Name],\n\nThank you so much for extending the offer for the ${role} position. I am genuinely thrilled about the opportunity to contribute to the team's mission.\n\nAfter reviewing the full compensation package against current market data and my background, I would be ready to sign immediately if we could bring the base salary to $${Math.round(base * 1.1).toLocaleString()} or adjust the sign-on bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this. I look forward to finalizing our partnership.\n\nWarm regards,\n${signOffName}`
         },
         recommendedNextMoves: [
             "Use sign-on bonus as the primary bridge if the hiring manager states base salary bands are capped.",
@@ -1663,23 +2151,29 @@ Respond ONLY with a valid JSON object matching this schema:
  * Generates an executive-level Company Insider & Culture DNA Dossier,
  * detailing the interview loop stages, architecture culture, and killer reverse-questions.
  */
-async function getCompanyIntelligence({ companyName = 'Google', role = 'Software Engineer' }) {
+async function getCompanyIntelligence({ companyName = '', role = '' }) {
+    const cleanCompany = String(companyName || '').trim();
+    const cleanRole = String(role || '').trim();
+    if (!cleanCompany || !cleanRole) {
+        throw new Error('Both companyName and role are required.');
+    }
+
     const prompt = `You are a Principal Tech Talent Strategist and former Staff Engineering Manager.
 Compile an exhaustive, insider-level Company Intelligence Dossier for a candidate interviewing at:
-Target Company: ${companyName}
-Target Role: ${role}
+Target Company: ${cleanCompany}
+Target Role: ${cleanRole}
 
 Provide:
-1. Overview & engineering reputation of ${companyName}.
+1. Overview & engineering reputation of ${cleanCompany}.
 2. Exact Interview Loop Breakdown (Stage 1 to Stage 5, durations, and specific focus areas).
 3. Engineering Culture DNA: Known tech stack, architectural style, and recent public scaling/tech blog challenges.
 4. Top 3-4 "Killer Reverse Questions" the candidate should ask the interviewers to wow them, with explanations of why each question is impressive.
-5. 2-3 Insider Preparation Tips specific to ${companyName}'s hiring bar.
+5. 2-3 Insider Preparation Tips specific to ${cleanCompany}'s hiring bar.
 
 Respond ONLY with a valid JSON object matching this schema:
 {
-  "companyName": "${companyName}",
-  "role": "${role}",
+  "companyName": "${cleanCompany}",
+  "role": "${cleanRole}",
   "overview": "<2 sentences on company overview and engineering culture>",
   "interviewLoop": [
     {
@@ -1739,31 +2233,21 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return parsed;
-            }
+        const parsed = parseAiJsonResponse(text);
+        if (parsed) {
+            return parsed;
         }
     } catch (err) {
-        console.error("Gemini getCompanyIntelligence error:", err);
+        console.error("Gemini getCompanyIntelligence error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback
     return {
-        companyName,
-        role,
-        overview: `${companyName} is renowned for high engineering standards, distributed systems scale, and a disciplined engineering culture.`,
+        companyName: cleanCompany,
+        role: cleanRole,
+        overview: `${cleanCompany} is renowned for high engineering standards, distributed systems scale, and a disciplined engineering culture.`,
         interviewLoop: [
             { round: 1, title: "Recruiter Alignment Screen", duration: "30 mins", focus: "Background, technical trajectory, role alignment, and timeline." },
             { round: 2, title: "Technical Problem Solving Screen", duration: "60 mins", focus: "Data structures, algorithms, and clean, modular code implementation." },
@@ -1797,25 +2281,137 @@ Respond ONLY with a valid JSON object matching this schema:
     };
 }
 
+function validatePortfolioSubmission({ repoUrl = '', codeSnippet = '', projectDescription = '', targetRole = '' } = {}) {
+    const cleanRole = String(targetRole || '').trim();
+    const cleanRepoUrl = String(repoUrl || '').trim();
+    const cleanCodeSnippet = String(codeSnippet || '').trim();
+    const cleanProjectDescription = String(projectDescription || '').trim();
+
+    if (!cleanRole) {
+        return {
+            valid: false,
+            message: 'Please specify a target role for portfolio evaluation.'
+        };
+    }
+
+    if (cleanRepoUrl) {
+        let parsedUrl;
+        try {
+            if (/[\s"'<>\\]/.test(cleanRepoUrl)) {
+                throw new Error('Invalid characters');
+            }
+            parsedUrl = new URL(cleanRepoUrl);
+        } catch {
+            return {
+                valid: false,
+                message: 'Please provide a valid HTTP/HTTPS repository or project URL.'
+            };
+        }
+        if (!['https:', 'http:'].includes(parsedUrl.protocol) || !parsedUrl.hostname || !parsedUrl.hostname.includes('.')) {
+            return {
+                valid: false,
+                message: 'Please provide a valid public HTTP/HTTPS repository URL.'
+            };
+        }
+    }
+
+    const hasEvidence = Boolean(cleanRepoUrl) || cleanProjectDescription.length >= 15 || cleanCodeSnippet.length >= 20;
+    if (!hasEvidence) {
+        return {
+            valid: false,
+            message: 'Insufficient portfolio evidence. Provide a valid repository URL, a substantive project description (at least 15 characters), or a code snippet (at least 20 characters).'
+        };
+    }
+
+    return {
+        valid: true,
+        cleanRole,
+        cleanRepoUrl,
+        cleanCodeSnippet,
+        cleanProjectDescription
+    };
+}
+
+function normalizePortfolioAuditResult(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const rawRepoSummary = parsed.repoSummary && typeof parsed.repoSummary === 'object' ? parsed.repoSummary : {};
+    const rawScore = rawRepoSummary.overallScore;
+    const overallScore =
+        typeof rawScore === 'number' && Number.isFinite(rawScore)
+            ? Math.max(0, Math.min(100, Math.round(rawScore)))
+            : null;
+
+    const rawStaffAudit = parsed.staffEngineerAudit && typeof parsed.staffEngineerAudit === 'object'
+        ? parsed.staffEngineerAudit
+        : null;
+
+    let normalizedReadiness = null;
+    if (rawStaffAudit?.productionReadiness && typeof rawStaffAudit.productionReadiness === 'object') {
+        normalizedReadiness = {};
+        for (const [metricKey, metricVal] of Object.entries(rawStaffAudit.productionReadiness)) {
+            normalizedReadiness[metricKey] =
+                typeof metricVal === 'number' && Number.isFinite(metricVal)
+                    ? Math.max(0, Math.min(100, Math.round(metricVal)))
+                    : null;
+        }
+    }
+
+    return {
+        auditStatus: overallScore !== null ? 'completed' : 'missing_score',
+        message: null,
+        repoSummary: {
+            projectType: rawRepoSummary.projectType ? String(rawRepoSummary.projectType).trim() : null,
+            seniorityImpression: rawRepoSummary.seniorityImpression ? String(rawRepoSummary.seniorityImpression).trim() : null,
+            overallScore,
+            summaryVerdict: rawRepoSummary.summaryVerdict ? String(rawRepoSummary.summaryVerdict).trim() : null
+        },
+        staffEngineerAudit: rawStaffAudit ? {
+            strengths: Array.isArray(rawStaffAudit.strengths) ? rawStaffAudit.strengths : [],
+            redFlags: Array.isArray(rawStaffAudit.redFlags) ? rawStaffAudit.redFlags : [],
+            productionReadiness: normalizedReadiness
+        } : null,
+        grillingDefenseQuestions: Array.isArray(parsed.grillingDefenseQuestions) ? parsed.grillingDefenseQuestions : [],
+        quickPointers: Array.isArray(parsed.quickPointers) ? parsed.quickPointers : []
+    };
+}
+
 /**
  * Feature 5: GitHub & Portfolio "Interviewer Lens" Deep Auditor
  * Evaluates repository, code snippet, and architecture from the perspective of a Staff/Principal Engineer.
  */
-async function auditPortfolio({ repoUrl = "", codeSnippet = "", projectDescription = "", targetRole = "Senior Full Stack Engineer" }) {
+async function auditPortfolio({ repoUrl = "", codeSnippet = "", projectDescription = "", targetRole = "" }) {
+    const validation = validatePortfolioSubmission({ repoUrl, codeSnippet, projectDescription, targetRole });
+    if (!validation.valid) {
+        return {
+            auditStatus: 'insufficient_data',
+            message: validation.message,
+            repoSummary: {
+                projectType: null,
+                seniorityImpression: null,
+                overallScore: null,
+                summaryVerdict: null
+            },
+            staffEngineerAudit: null,
+            grillingDefenseQuestions: [],
+            quickPointers: []
+        };
+    }
+
     const prompt = `You are a Principal / Staff Software Engineer and Tech Lead Interviewer at a Tier-1 tech company (Google, Stripe, Netflix).
 Your job is to perform a rigorous "Interviewer Lens" Code & Portfolio Audit on a candidate's project.
 You scrutinize code quality, architectural maturity, trade-offs, and failure modes.
 
 Candidate Project Submission:
-- Target Role: "${targetRole}"
-- GitHub / Portfolio URL: "${repoUrl || 'N/A'}"
-- Project Architecture & Description: "${projectDescription || 'Full-stack web application with API backend and frontend client.'}"
+- Target Role: "${validation.cleanRole}"
+- GitHub / Portfolio URL: "${validation.cleanRepoUrl || 'Not provided'}"
+- Project Architecture & Description: "${validation.cleanProjectDescription || 'Not provided — evaluate strictly from supplied code/repository details without inventing features.'}"
 - Code Snippet / Key Implementation:
 \`\`\`
-${codeSnippet ? codeSnippet.slice(0, 3000) : '// No snippet provided - evaluate based on architecture description'}
+${validation.cleanCodeSnippet ? validation.cleanCodeSnippet.slice(0, 3000) : '// No snippet provided — evaluate strictly from supplied description/repository details.'}
 \`\`\`
 
-Evaluate with deep technical rigor. Do NOT give shallow praise. Give practical, high-value staff-level critique.
+Evaluate with deep technical rigor. Do NOT give shallow praise or invent unverified code. Give practical, high-value staff-level critique.
 
 Return ONLY a JSON object with this exact structure:
 {
@@ -1875,87 +2471,29 @@ Return ONLY a JSON object with this exact structure:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return parsed;
-            }
+        const parsed = parseAiJsonResponse(text);
+        const normalized = normalizePortfolioAuditResult(parsed);
+        if (normalized) {
+            return normalized;
         }
     } catch (err) {
-        console.error("Gemini auditPortfolio error:", err);
+        console.error("Gemini auditPortfolio error:", err?.message || 'Unknown error');
     }
 
-    // High-quality deterministic fallback
     return {
+        auditStatus: 'ai_unavailable',
+        message: 'AI portfolio evaluation is temporarily unavailable. Please try again shortly.',
         repoSummary: {
-            projectType: "Full-Stack Distributed Application",
-            seniorityImpression: "Senior",
-            overallScore: 86,
-            summaryVerdict: "Solid architectural separation between business logic and transport layers, but needs explicit resilience patterns around transient network failures and DB connection starvation."
+            projectType: null,
+            seniorityImpression: null,
+            overallScore: null,
+            summaryVerdict: null
         },
-        staffEngineerAudit: {
-            strengths: [
-                "Clean domain decoupling with dedicated service boundaries",
-                "Explicit validation and sanitization prior to business processing"
-            ],
-            redFlags: [
-                {
-                    severity: "HIGH",
-                    issue: "Missing Idempotency Controls on Mutating Endpoints",
-                    interviewerThought: "If a network timeout occurs and client retries, this could produce duplicate processing or orphaned transactions.",
-                    recommendedFix: "Implement client-supplied idempotency keys stored with a short TTL in Redis before executing state changes."
-                },
-                {
-                    severity: "MEDIUM",
-                    issue: "Unbounded Query Pagination & Memory Pressure",
-                    interviewerThought: "An attacker or heavy user fetching 100k records could exhaust Node.js heap memory.",
-                    recommendedFix: "Enforce keyset (cursor-based) pagination with strict limit caps instead of offset-based pagination."
-                }
-            ],
-            productionReadiness: {
-                observability: 72,
-                testCoverage: 68,
-                concurrency: 80,
-                scalability: 85
-            }
-        },
-        grillingDefenseQuestions: [
-            {
-                id: 1,
-                interviewerQuestion: "Why did you choose your current persistence layer over alternatives, and what is its primary scaling bottleneck?",
-                trapBehindQuestion: "Testing whether you understand your database's access patterns and limits, or just followed tutorials.",
-                idealDefense: "We optimized for rapid iteration and document-style access patterns where child entities are always fetched with their parent. The trade-off is eventual consistency on cross-collection references. If write concurrency exceeds 10k ops/sec, our bottleneck will be lock contention on single-document updates, which we would mitigate with sharding on tenant IDs.",
-                proTip: "Acknowledge the bottleneck proactively before the interviewer points it out—this immediately demonstrates Staff-level maturity."
-            },
-            {
-                id: 2,
-                interviewerQuestion: "How does your system guarantee data integrity if a worker process crashes mid-execution?",
-                trapBehindQuestion: "Probing your understanding of distributed transactions, idempotency, and state recovery.",
-                idealDefense: "Every state transition is framed as a state machine with a pending state. Workers acquire an atomic lease with a heartbeat; if a worker dies, the lease expires and a peer worker reclaims the task and resumes from the last idempotent checkpoint.",
-                proTip: "Mention heartbeat intervals and lease timeouts to prove you have handled production failover."
-            },
-            {
-                id: 3,
-                interviewerQuestion: "If traffic surged by 50x in 2 minutes, what component in this architecture breaks first?",
-                trapBehindQuestion: "Determining if you know your single point of failure (SPOF) and can prioritize mitigation.",
-                idealDefense: "Our connection pool to the primary relational database will saturate first, causing request queues to time out. We mitigate this with upstream rate limiting in the gateway, edge caching for read-heavy payloads, and connection pooling via PgBouncer.",
-                proTip: "Always have a specific service named as the first to fail; claiming 'nothing will break' is an instant red flag."
-            }
-        ],
-        quickPointers: [
-            "Document your p99 latency SLA and benchmark numbers directly in the repository README.",
-            "Add GitHub Actions CI with automated linter, unit test pass badge, and automated Docker container build."
-        ]
+        staffEngineerAudit: null,
+        grillingDefenseQuestions: [],
+        quickPointers: []
     };
 }
 
@@ -1963,26 +2501,36 @@ Return ONLY a JSON object with this exact structure:
  * Feature 6: 1-Click High-Converting Networking & Referral Engine (3-Tier Outreach Hooks)
  * Generates tailored cold-outreach messages based on psychological triggers for Peers, Managers, and Recruiters.
  */
-async function generateReferralOutreach({ candidateBackground = "", targetCompany = "Stripe", targetRole = "Senior Software Engineer", recipientType = "all", hookDetails = "" }) {
-    const prompt = `You are an elite Tech Career Coach & Former FAANG Headhunter who has helped hundreds of engineers secure high-leverage referrals.
-Generate a 3-tier, high-converting cold outreach campaign for:
-- Candidate Background / Value Prop: "${candidateBackground || 'Full Stack Engineer with 4 years experience in high-scale web applications, microservices, and database optimization.'}"
-- Target Company: "${targetCompany}"
-- Target Role: "${targetRole}"
-- Common Ground / Specific Hook: "${hookDetails || 'Shared interest in modern architecture, open-source work, and scalable distributed systems.'}"
+async function generateReferralOutreach({ candidateBackground = "", targetCompany = "", targetRole = "", recipientType = "all", hookDetails = "" }) {
+    const cleanBg = String(candidateBackground || '').trim();
+    const cleanCompany = String(targetCompany || '').trim();
+    const cleanRole = String(targetRole || '').trim();
+    const cleanHook = String(hookDetails || '').trim();
+
+    if (!cleanCompany || !cleanRole) {
+        throw new Error('Both targetCompany and targetRole are required.');
+    }
+
+    const prompt = `You are an elite Tech Career Coach & Former FAANG Headhunter who has helped engineers craft authentic, high-reply networking outreach.
+Generate a 3-tier, concise cold outreach campaign for:
+- Candidate Background / Value Prop: ${cleanBg ? `"${cleanBg}"` : 'Not specified — DO NOT invent years of experience, fake company names, or fabricated metrics (e.g. latency percentages, revenue, req/sec). Use bracketed placeholders like [mention your key project/impact] where specific experience is needed.'}
+- Target Company: "${cleanCompany}"
+- Target Role: "${cleanRole}"
+- Common Ground / Specific Hook: ${cleanHook ? `"${cleanHook}"` : 'Not specified — keep the hook adaptable with a placeholder like [specific team/product detail].'}
 
 Rules:
 1. Messages MUST be punchy and strictly under 100 words (readable on a phone screen in 10 seconds).
 2. NO generic filler ("I hope this message finds you well", "I am writing to express my enthusiasm").
-3. Use proven psychological triggers (Curiosity, Pain Relief, Social Proof, Shared Origin).
+3. STRICT GROUNDING: Only reference experience, skills, or metrics explicitly present in Candidate Background above. Never fabricate unverified achievements.
+4. Use proven psychological triggers (Curiosity, Pain Relief, Social Proof, Shared Origin).
 
 Return ONLY a JSON object with this exact structure:
 {
   "strategyOverview": {
-    "targetCompany": "${targetCompany}",
-    "targetRole": "${targetRole}",
+    "targetCompany": "${cleanCompany}",
+    "targetRole": "${cleanRole}",
     "recommendedCadence": "Optimal send day/time and follow-up rhythm",
-    "responseRateProjection": "Percentage string (e.g. 68%)"
+    "responseRateProjection": "Estimated range based on personalization"
   },
   "tiers": [
     {
@@ -1991,32 +2539,32 @@ Return ONLY a JSON object with this exact structure:
       "subtitle": "Curiosity & Technical Shared Interest",
       "psychologicalTrigger": "Brief explanation of why this works with software engineers",
       "subject": "Catchy email or InMail subject line",
-      "messageBody": "Word-for-word message under 100 words",
+      "messageBody": "Word-for-word message under 100 words grounded in candidate input",
       "followUpNudge": "Polite follow-up message after 4 days",
       "wordCount": number,
-      "conversionProbability": "Percentage string (e.g. 74%)"
+      "conversionProbability": "Percentage string"
     },
     {
       "tierId": "manager",
       "tierName": "The Engineering Manager Hook",
       "subtitle": "High-Impact ROI & Pain Point Relief",
       "psychologicalTrigger": "Why this resonates with hiring managers",
-      "subject": "Subject line with quantifiable impact",
-      "messageBody": "Word-for-word message under 100 words",
+      "subject": "Subject line aligned to target role",
+      "messageBody": "Word-for-word message under 100 words grounded in candidate input",
       "followUpNudge": "Follow-up message after 4 days",
       "wordCount": number,
-      "conversionProbability": "Percentage string (e.g. 68%)"
+      "conversionProbability": "Percentage string"
     },
     {
       "tierId": "recruiter",
       "tierName": "The Recruiter / Fast-Track Hook",
       "subtitle": "Ready-to-Interview & High Signal Match",
-      "psychologicalTrigger": "Why this makes the recruiter look good to hiring committees",
+      "psychologicalTrigger": "Why this helps recruiters evaluate alignment quickly",
       "subject": "Direct requisition match subject",
-      "messageBody": "Word-for-word message under 100 words",
+      "messageBody": "Word-for-word message under 100 words grounded in candidate input",
       "followUpNudge": "Follow-up message",
       "wordCount": number,
-      "conversionProbability": "Percentage string (e.g. 62%)"
+      "conversionProbability": "Percentage string"
     }
   ],
   "dosAndDonts": {
@@ -2032,89 +2580,99 @@ Return ONLY a JSON object with this exact structure:
 }`;
 
     try {
-        const model = ai.getGenerativeModel({
-            model: "gemini-2.5-flash",
-            generationConfig: {
-                responseMimeType: "application/json"
-            }
-        });
-
-        const response = await withRetry(() => model.generateContent(prompt));
+        const response = await generateAiContent(prompt);
         const text = response?.response?.text();
-        if (text) {
-            const jsonMatch = text.match(/\{[\s\S]*\}/);
-            if (jsonMatch) {
-                const parsed = JSON.parse(jsonMatch[0]);
-                return parsed;
-            }
+        const parsed = parseAiJsonResponse(text);
+        if (parsed) {
+            return parsed;
         }
     } catch (err) {
-        console.error("Gemini generateReferralOutreach error:", err);
+        console.error("Gemini generateReferralOutreach error:", err?.message || 'Unknown error');
     }
 
-    // High-quality deterministic fallback
+    const bgLine = cleanBg || "[insert 1-2 sentences on your relevant projects or technical experience]";
+    const hookLine = cleanHook || `your team's engineering work at ${cleanCompany}`;
+
+    const peerMsg = `Hi [Name], I've been following ${hookLine}. ${cleanBg ? `In my own work (${cleanBg}), ` : `As someone preparing for ${cleanRole} roles (${bgLine}), `}I'm curious how your team approaches technical trade-offs at ${cleanCompany}'s scale. Not asking for anything transactional—would love to swap notes for 10 minutes if you ever have bandwidth.`;
+    const mgrMsg = `Hi [Name], noticed your team at ${cleanCompany} is hiring for ${cleanRole}. ${cleanBg ? `My background: ${cleanBg}` : `Background summary: ${bgLine}`}. I'd welcome the chance to contribute directly to your team's roadmap. Happy to share my resume or project links if you have 5 minutes to connect.`;
+    const recMsg = `Hi [Name], saw you support technical hiring at ${cleanCompany}. I am targeting the ${cleanRole} opening. ${cleanBg ? `Highlights from my background: ${cleanBg}.` : `Key highlights: ${bgLine}.`} I'd love to connect briefly to discuss how my background aligns with your team's immediate hiring needs.`;
+
+    const countWords = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
+
+    // Grounded deterministic fallback (zero fabricated metrics)
     return {
         strategyOverview: {
-            targetCompany,
-            targetRole,
+            targetCompany: cleanCompany,
+            targetRole: cleanRole,
             recommendedCadence: "Send Tuesday or Thursday between 9:00 AM - 10:30 AM recipient local time. Follow up on Day 5.",
-            responseRateProjection: "70%"
+            responseRateProjection: cleanBg ? "Grounded Personalization" : "Template (Add Background for Personalization)"
         },
         tiers: [
             {
                 tierId: "peer",
                 tierName: "The Peer Engineer Hook",
                 subtitle: "Curiosity & Technical Shared Interest",
-                psychologicalTrigger: "Engineers love discussing architecture trade-offs with peers rather than being asked for favors.",
-                subject: `Quick question on ${targetCompany}'s distributed cache / API scaling`,
-                messageBody: `Hi [Name], came across your recent work on ${targetCompany}'s core infrastructure. I've spent the past 3 years tackling similar p99 latency bottlenecks on our high-throughput API gateway (cutting latency by 42%). Was curious how your team navigates cache invalidation across distributed regions? Not asking for anything transactional—just deeply admire what your team ships. Would love to swap notes for 10 mins if you have bandwidth!`,
-                followUpNudge: `Hey [Name], just looping back on this—hope you're having a great week! Still following the awesome work your team is pushing out.`,
-                wordCount: 79,
-                conversionProbability: "74%"
+                psychologicalTrigger: "Engineers prefer discussing concrete technical challenges with peers rather than cold transactional asks.",
+                subject: `Quick question on ${cleanCompany}'s ${cleanRole} work`,
+                messageBody: peerMsg,
+                followUpNudge: `Hey [Name], just looping back on this—hope you're having a good week!`,
+                wordCount: countWords(peerMsg),
+                conversionProbability: "N/A (Depends on personalization)"
             },
             {
                 tierId: "manager",
                 tierName: "The Engineering Manager Hook",
-                subtitle: "High-Impact ROI & Pain Point Relief",
-                psychologicalTrigger: "Hiring managers care about operational autonomy, shipping velocity, and unblocking projects.",
-                subject: `${targetRole} | Cutting API latency by 40% & production reliability`,
-                messageBody: `Hi [Name], noticed your team at ${targetCompany} is scaling the core engineering group. Over the past 4 years, I led the redesign of our real-time messaging pipeline, sustaining 25k req/sec with 99.99% uptime while mentoring 3 junior engineers. I saw the ${targetRole} opening on your team and would love to bring this exact ownership and velocity to your roadmap. Happy to share my project portfolio if you have 5 minutes to connect.`,
-                followUpNudge: `Hi [Name], wanted to send a quick follow-up in case my note slipped down your inbox. If your team is still looking for high-ownership engineers who hit the ground running, I'd love to chat.`,
-                wordCount: 84,
-                conversionProbability: "67%"
+                subtitle: "Role Alignment & Ownership",
+                psychologicalTrigger: "Hiring managers look for clear alignment with open team priorities and concise communication.",
+                subject: `${cleanRole} interest | ${cleanCompany}`,
+                messageBody: mgrMsg,
+                followUpNudge: `Hi [Name], wanted to send a quick follow-up in case my previous note slipped down your inbox. Would love to connect if your team is still hiring for ${cleanRole}.`,
+                wordCount: countWords(mgrMsg),
+                conversionProbability: "N/A (Depends on personalization)"
             },
             {
                 tierId: "recruiter",
                 tierName: "The Recruiter / Fast-Track Hook",
-                subtitle: "Ready-to-Interview & High Signal Match",
-                psychologicalTrigger: "Technical recruiters need candidates who meet exact requirements and can pass the bar without risk.",
-                subject: `Candidate Match: ${targetRole} requisition at ${targetCompany}`,
-                messageBody: `Hi [Name], saw you manage technical hiring for engineering at ${targetCompany}. I'm a ${targetRole} with 4+ years scaling microservices, PostgreSQL, and cloud infrastructure. Recently spearheaded architecture handling $8M monthly GMV. I have officially submitted an application and would love to connect for 10 minutes to discuss how my skill set directly maps to your team's immediate milestones.`,
-                followUpNudge: `Hi [Name], checking in to see if you had an opportunity to review my background for the ${targetRole} opening. Excited about what ${targetCompany} is building!`,
-                wordCount: 71,
-                conversionProbability: "61%"
+                subtitle: "Direct Requisition Alignment",
+                psychologicalTrigger: "Technical recruiters need a scannable summary mapping your verified experience to the open requisition.",
+                subject: `Candidate Match: ${cleanRole} at ${cleanCompany}`,
+                messageBody: recMsg,
+                followUpNudge: `Hi [Name], checking in to see if you had a moment to review my note for the ${cleanRole} opening at ${cleanCompany}.`,
+                wordCount: countWords(recMsg),
+                conversionProbability: "N/A (Depends on personalization)"
             }
         ],
         dosAndDonts: {
             dos: [
                 "Keep initial messages strictly under 100 words so they fit on a single mobile screen.",
-                "Include a quantifiable metric (e.g. 40% latency cut, $8M volume) to prove seniority immediately."
+                "Include a real, verifiable metric or project outcome from your own background before sending."
             ],
             donts: [
                 "Never open with 'Dear Sir/Madam' or 'I hope this email finds you well.'",
-                "Never paste a giant resume block on message #1; ask for permission to send it."
+                "Never invent unverified metrics or paste a giant resume block on message #1."
             ]
         }
     };
 }
 
 module.exports = {
+    RESUME_PDF_CSP,
+    isAllowedPdfRequest,
+    configureIsolatedPdfPage,
+    generatePdfFromHtml,
     generateInterviewReport,
     invokeGeminiAi,
     generateResumePdf,
     getStructuredResumeData,
     buildFallbackResumeData,
+    validateAndGroundResumeData,
     renderResumeHtml,
+    escapeHtmlText,
+    escapeHtmlAttr,
+    sanitizeSafeEmail,
+    sanitizeSafeProfileUrl,
+    validatePortfolioSubmission,
+    normalizePortfolioAuditResult,
     generateSimplePdfFromResumeData,
     calculateAtsScore,
     evaluateMockAnswer,
@@ -2123,4 +2681,6 @@ module.exports = {
     getCompanyIntelligence,
     auditPortfolio,
     generateReferralOutreach,
+    parseAiJsonResponse,
+    withRetry,
 };

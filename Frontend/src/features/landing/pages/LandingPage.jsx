@@ -1,128 +1,162 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../../auth/hooks/useAuth';
-import CinematicCanvasBackground from '../components/CinematicCanvasBackground';
 import '../style/LandingPage.scss';
 
 const RemotionHeroPlayer = lazy(() => import('../components/RemotionHeroPlayer'));
 
-const FEATURES = [
+const VERIFIED_CAPABILITIES = [
     {
-        icon: '🎙️',
-        title: 'AI Voice Mock Studio',
-        desc: 'Realistic oral mock interview practice with live Web Speech dictation, audio playback, filler-word telemetry, and 3 tough FAANG interviewer personas.',
-        path: '/dashboard',
-        accent: '#c084fc',
-        tag: 'Web Speech API'
+        index: '01',
+        title: 'Strategy Synthesis Engine',
+        spec: 'Google Gemini 2.5 Flash',
+        desc: 'Extracts core competencies from target job descriptions and synthesizes custom technical and behavioral question dossiers.',
+        badge: 'FLAGSHIP ENGINE',
+        isLead: true
     },
     {
-        icon: '⚡',
-        title: 'STAR Method Teleprompter',
-        desc: 'Interactive teleprompter grading behavioral responses on the fly. Automatically transforms rambling stories into crisp Google XYZ formula bullet points.',
-        path: '/dashboard',
-        accent: '#38bdf8',
-        tag: 'Google XYZ Grader'
+        index: '02',
+        title: 'In-Browser Speech',
+        spec: 'Web Speech API',
+        desc: 'Processes oral interview practice locally in-browser with live transcription, speech cadence calculation, and speech synthesis.'
     },
     {
-        icon: '💰',
-        title: 'Salary Negotiation War Room',
-        desc: 'Total comp simulator with real-time P25-P90 market percentiles. Gemini roleplays recruiter counter-offers and drafts high-leverage counter-offer letters.',
-        path: '/salary-war-room',
-        accent: '#fbbf24',
-        tag: 'Recruiter Simulator'
+        index: '03',
+        title: 'Compensation Model',
+        spec: 'P25–P90 Percentiles',
+        desc: 'Calculates Total Comp distributions across base, bonus, equity, and sign-on bands with simulated recruiter counter-arguments.'
     },
     {
-        icon: '🏢',
-        title: 'Company Insider & Culture DNA',
-        desc: 'Declassified interview loop breakdown for Tier-1 companies. Reveals round duration, pass criteria, engineering challenges, and killer reverse questions.',
-        path: '/company-intelligence',
-        accent: '#34d399',
-        tag: 'Loop Declassified'
-    },
-    {
-        icon: '🔬',
-        title: 'Staff Engineer Code Auditor',
-        desc: 'Scrutinizes repositories and architectures like an L6+ Tech Lead. Spot race conditions, memory bottlenecks, and simulate high-pressure grilling defense sessions.',
-        path: '/portfolio-auditor',
-        accent: '#a855f7',
-        tag: 'Interviewer Lens'
-    },
-    {
-        icon: '🚀',
-        title: '1-Click Networking Engine',
-        desc: 'Generates 3 psychologically calibrated cold outreach campaigns (Peer Curiosity, Manager ROI, Recruiter Signal) strictly under 100 words with follow-up nudges.',
-        path: '/referral-engine',
-        accent: '#f43f5e',
-        tag: '3-Tier Outreach'
+        index: '04',
+        title: 'Ephemeral Parsing',
+        spec: 'In-Memory PDF Buffer',
+        desc: 'Extracts resume text in memory using strict magic-byte validation without persisting candidate files to disk.'
     }
 ];
 
 const PLAYGROUND_PREVIEWS = [
     {
         id: 'voice',
-        tabName: '🎙️ Voice Mock',
-        title: 'Real-Time Voice Dictation & Bar Raiser Personas',
-        desc: 'Practice speaking aloud under pressure. Our engine listens via Web Speech API, analyzes your cadence and speech patterns, and speaks back with audio synthesis.',
-        pill: 'Oral Telemetry Enabled',
-        actionText: 'Launch Voice Studio',
-        actionPath: '/dashboard'
+        tabName: 'Voice Mock',
+        title: 'Oral Simulation & Interviewer Cadence',
+        desc: 'Practice answering technical questions aloud under real-time constraints. Web Speech API transcribes responses locally and Gemini provides immediate feedback on structure and clarity.',
+        tag: 'Client-Side Speech Telemetry',
+        actionText: 'Launch Preparation Cockpit',
+        actionPath: '/dashboard',
+        specs: [
+            { label: 'SPEECH ENGINE', value: 'Web Speech API // Local' },
+            { label: 'AUDIO RETENTION', value: 'Zero Cloud Audio Storage' },
+            { label: 'CADENCE METRIC', value: '130–160 WPM Target' }
+        ]
     },
     {
         id: 'star',
-        tabName: '⚡ STAR Grader',
-        title: 'Situation • Task • Action • Result Analyzer',
-        desc: 'Get graded on quantifiable business metrics. Our Gemini engine takes your rough draft and rewrites it into Google XYZ format with 1-click clipboard copy.',
-        pill: 'Rubric Score: 94/100',
-        actionText: 'Test STAR Grader',
-        actionPath: '/dashboard'
+        tabName: 'STAR Teleprompter',
+        title: 'Situation • Task • Action • Result Rubric',
+        desc: 'Submit behavioral drafts to receive immediate rubric grading across Situation, Task, Action, and Quantified Result, with automatic transformation into Google XYZ accomplishment formulas.',
+        tag: 'Google XYZ Framework',
+        actionText: 'Open Preparation Cockpit',
+        actionPath: '/dashboard',
+        specs: [
+            { label: 'METHODOLOGY', value: 'Google XYZ Accomplishment' },
+            { label: 'GRADING AXES', value: 'S • T • A • R Quantified' },
+            { label: 'RESPONSE TIME', value: '< 600ms Evaluation' }
+        ]
     },
     {
         id: 'salary',
-        tabName: '💰 Salary War Room',
-        title: 'Market Percentile Benchmarking & Recruiter Roleplay',
-        desc: 'Calculate Total Comp ($ Base + Bonus % + Equity + Sign-on). Simulate recruiter pushback on equity vs base salary, and generate proven counter-offer letters.',
-        pill: 'Avg. Uplift: +$34,200',
-        actionText: 'Open War Room',
-        actionPath: '/salary-war-room'
+        tabName: 'Salary War Room',
+        title: 'Executive Total Compensation Modeling',
+        desc: 'Model base salary, target bonus, equity vesting schedules, and sign-on incentives against location percentile bands. Test negotiation strategies against realistic recruiter pushback dialogue.',
+        tag: 'P25–P90 Market Bands',
+        actionText: 'Open Salary War Room',
+        actionPath: '/salary-war-room',
+        specs: [
+            { label: 'MARKET TIERS', value: 'P25 • P50 • P75 • P90' },
+            { label: 'COMP COMPONENTS', value: 'Base + Bonus + Equity + Sign' },
+            { label: 'COUNTER PLAYBOOK', value: '3-tier negotiation scripts' }
+        ]
     },
     {
         id: 'portfolio',
-        tabName: '🔬 Code Auditor',
-        title: 'Staff Engineer Code & Architecture Scrutiny',
-        desc: 'Tear down your GitHub repo or architecture snippet before interview day. Identify split-brain traps, non-atomic pipelines, and practice tactical defense scripts.',
-        pill: 'FAANG L6 Scrutiny',
-        actionText: 'Audit Your Code',
-        actionPath: '/portfolio-auditor'
+        tabName: 'Code Auditor',
+        title: 'Architecture & Code Scrutiny',
+        desc: 'Inspect architectural trade-offs, concurrency race conditions, and pipeline consistency. Review categorized findings with tactical defense scripts for your live interview loop.',
+        tag: 'Architecture Defense Scripts',
+        actionText: 'Launch Code Auditor',
+        actionPath: '/portfolio-auditor',
+        specs: [
+            { label: 'SCRUTINY FOCUS', value: 'Race Conditions & Scaling' },
+            { label: 'OUTPUT ARTIFACT', value: 'Interview Defense Script' },
+            { label: 'STANDARDS', value: 'Staff+ Design Guidelines' }
+        ]
     },
     {
         id: 'referral',
-        tabName: '🚀 Referral Engine',
-        title: 'High-Converting 3-Tier Outreach Generator',
-        desc: 'Stop sending generic InMails that get ignored. Craft concise, high-converting messages tailored specifically for Peer Engineers, Engineering Managers, or Recruiters.',
-        pill: '74% Response Projection',
-        actionText: 'Generate Campaign',
-        actionPath: '/referral-engine'
+        tabName: 'Referral Engine',
+        title: 'High-Converting Outreach Drafter',
+        desc: 'Generate targeted networking messages calibrated strictly under 100 words across three distinct professional angles: Peer Curiosity, Manager ROI, and Recruiter Signal.',
+        tag: 'Calibrated Conversion Angles',
+        actionText: 'Launch Referral Engine',
+        actionPath: '/referral-engine',
+        specs: [
+            { label: 'LENGTH CEILING', value: 'Strict < 100 Word Budget' },
+            { label: 'RECIPIENT MODES', value: 'Peer • Hiring Mgr • Recruiter' },
+            { label: 'TONE CALIBRATION', value: 'High Signal / Zero Fluff' }
+        ]
     }
 ];
 
-const TESTIMONIALS = [
+const FEATURES_MATRIX = [
     {
-        name: 'Arjun M.',
-        title: 'Staff Software Engineer @ Google',
-        initials: 'AM',
-        quote: 'The Staff Code Auditor caught the exact concurrency race condition my Google interviewer grilled me on in the Systems round. Practicing the defense script made me look like an L6 veteran.'
+        index: '01',
+        title: 'Interview Strategy Dossier',
+        desc: 'Upload a job description and resume to generate a complete interview playbook with categorized questions, interviewer intentions, model answers, and a 7-day preparation roadmap.',
+        path: '/dashboard',
+        tag: 'Flagship Dossier',
+        variant: 'lead',
+        bullets: ['Role-specific technical questions', 'Interviewer intention rubric', '7-day structured roadmap']
     },
     {
-        name: 'Elena R.',
-        title: 'Senior Backend Engineer @ Stripe',
-        initials: 'ER',
-        quote: 'Using the Salary War Room counter-offer draft, I negotiated an additional $35,000 in equity and a $15,000 sign-on bump without burning any goodwill. Best career tool on the market.'
+        index: '02',
+        title: 'Oral Voice Mock Simulator',
+        desc: 'Conduct realistic simulated interviews with selectable interviewer personas. Transcribes your speech in real time with audio playback feedback and speech pacing indicators.',
+        path: '/dashboard',
+        tag: 'Audio Simulation',
+        variant: 'companion'
     },
     {
-        name: 'David K.',
-        title: 'Full Stack Engineer @ Meta',
-        initials: 'DK',
-        quote: 'The Voice Mock studio with the Tough Bar Raiser persona felt eerily real. It broke my crutch word habits in 3 sessions and helped me nail the behavioral round.'
+        index: '03',
+        title: 'STAR Answer Teleprompter',
+        desc: 'Structure unstructured behavioral answers into crisp, high-impact stories. Identifies missing business metrics and converts rambling drafts into quantified accomplishment statements.',
+        path: '/dashboard',
+        tag: 'Behavioral Grader',
+        variant: 'standard'
+    },
+    {
+        index: '04',
+        title: 'Salary Negotiation War Room',
+        desc: 'Explore competitive compensation distributions across major tech hubs. Configure equity and bonus components, run negotiation scenarios, and generate counter-offer email drafts.',
+        path: '/salary-war-room',
+        tag: 'Comp Modeler',
+        variant: 'standard'
+    },
+    {
+        index: '05',
+        title: 'Company Intelligence & Culture DNA',
+        desc: 'Review interview loop stages and engineering culture indicators for target employers. Access reverse-interview questions to evaluate potential hiring teams effectively.',
+        path: '/company-intelligence',
+        tag: 'Loop Breakdown',
+        variant: 'standard'
+    },
+    {
+        index: '06',
+        title: 'Staff Code & Architecture Auditor',
+        desc: 'Submit system architecture designs or code snippets to identify potential concurrency traps, scalability bottlenecks, and failure modes before your technical interview.',
+        path: '/portfolio-auditor',
+        tag: 'Technical Review',
+        variant: 'spotlight',
+        bullets: ['Distributed locking & race checks', 'Latency p99 bottleneck analysis', 'Tactical interview defense scripts']
     }
 ];
 
@@ -130,7 +164,7 @@ const LandingPage = () => {
     const { user } = useAuth();
     const [activeTab, setActiveTab] = useState(0);
 
-    // Idle prefetching for sub-routes so transitions feel 0ms instantaneous
+    // Preload essential workspace routes during browser idle periods
     useEffect(() => {
         const scheduleIdle = window.requestIdleCallback || ((cb) => setTimeout(cb, 1200));
         const handle = scheduleIdle(() => {
@@ -154,164 +188,308 @@ const LandingPage = () => {
 
     return (
         <div className="landing-page-root">
-            {/* Interactive Particle Starfield */}
-            <CinematicCanvasBackground />
-
-            <div className="landing-content">
-                {/* HERO SECTION */}
-                <section className="hero-section">
-                    <div className="hero-badge">
-                        <span className="sparkle">✦</span> NEXT-GENERATION AI CAREER INTELLIGENCE PLATFORM <span className="sparkle">✦</span>
+            <div className="landing-container">
+                {/* ARCHITECTURAL MASTHEAD METADATA STRIP */}
+                <div className="masthead-strip" role="region" aria-label="Platform Architecture Status">
+                    <div className="masthead-col">
+                        <span className="mono-label">DISCIPLINE</span>
+                        <span className="mono-val">CAREER INTELLIGENCE PLATFORM</span>
                     </div>
-
-                    <h1 className="hero-title">
-                        Land Tier-1 Tech Offers With <br />
-                        <span className="gradient-text">Zero Guesswork.</span>
-                    </h1>
-
-                    <p className="hero-subtitle">
-                        The unified AI preparation engine designed for modern engineers. Voice mock interviews with FAANG bar raisers, real-time STAR teleprompter, salary negotiation war room, and staff engineer code audits.
-                    </p>
-
-                    <div className="hero-cta-group">
-                        <Link to={user ? "/dashboard" : "/register"} className="cta-primary">
-                            <span>🚀</span> {user ? "Enter Studio Dashboard" : "Launch Free Studio Pass"}
-                        </Link>
-                        <Link to="/salary-war-room" className="cta-secondary">
-                            <span>💰</span> Explore Salary War Room
-                        </Link>
+                    <div className="masthead-col">
+                        <span className="mono-label">INFERENCE ENGINE</span>
+                        <span className="mono-val">GOOGLE GEMINI 2.5 FLASH</span>
                     </div>
-                </section>
-
-                {/* REMOTION CINEMATIC VIDEO / COCKPIT FRAME */}
-                <Suspense fallback={
-                    <div className="remotion-hero-player-wrapper" style={{ minHeight: '380px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <div style={{ color: '#38bdf8', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <div style={{ width: '18px', height: '18px', border: '2px solid rgba(56, 189, 248, 0.2)', borderTopColor: '#38bdf8', borderRadius: '50%', animation: 'spin 0.6s linear infinite' }} />
-                            <span>Hydrating 60 FPS Remotion Video Cockpit...</span>
-                        </div>
+                    <div className="masthead-col">
+                        <span className="mono-label">SPEECH RUNTIME</span>
+                        <span className="mono-val">WEB SPEECH API // LOCAL</span>
                     </div>
-                }>
-                    <RemotionHeroPlayer />
-                </Suspense>
-
-                {/* STATS STRIP */}
-                <div className="stats-strip">
-                    <div className="stat-item">
-                        <div className="stat-number">12,400+</div>
-                        <div className="stat-label">Tier-1 Offers Landed</div>
-                    </div>
-                    <div className="stat-item">
-                        <div className="stat-number">+$34.2k</div>
-                        <div className="stat-label">Average Salary Uplift</div>
-                    </div>
-                    <div className="stat-item">
-                        <div className="stat-number">94.8%</div>
-                        <div className="stat-label">First-Round Pass Rate</div>
-                    </div>
-                    <div className="stat-item">
-                        <div className="stat-number">60 FPS</div>
-                        <div className="stat-label">Live Remotion Telemetry</div>
+                    <div className="masthead-col">
+                        <span className="mono-label">DATA HANDLING</span>
+                        <span className="mono-val">IN-MEMORY PROCESSING</span>
                     </div>
                 </div>
 
-                {/* INTERACTIVE PLAYGROUND TEASER */}
-                <section className="interactive-playground-section">
-                    <div className="playground-header">
-                        <h2>Experience The 6 Engines Live</h2>
-                        <p>Select an engine below to preview its real-time AI capabilities</p>
-                    </div>
+                {/* ASYMMETRIC HERO SECTION */}
+                <section className="hero-broadsheet" aria-labelledby="hero-heading">
+                    <div className="hero-grid">
+                        {/* Left Column: Editorial Display Typography & CTAs (7 Columns) */}
+                        <div className="hero-editorial-col">
+                            <div className="editorial-slug">
+                                <span className="slug-index">SPECIFICATION</span>
+                                <span className="slug-divider">/</span>
+                                <span className="slug-label">HIGH-STAKES INTERVIEW PREPARATION</span>
+                            </div>
 
-                    <div className="playground-tabs">
-                        {PLAYGROUND_PREVIEWS.map((tab, idx) => (
-                            <button
-                                key={tab.id}
-                                type="button"
-                                className={`tab-btn ${activeTab === idx ? 'active' : ''}`}
-                                onClick={() => setActiveTab(idx)}
-                            >
-                                {tab.tabName}
-                            </button>
-                        ))}
-                    </div>
+                            <h1 id="hero-heading" className="display-hero">
+                                Engineered for <br />
+                                High-Stakes <br />
+                                <span className="text-orange-hero">Technical &amp; Leadership</span> <br />
+                                Interviews.
+                            </h1>
 
-                    <div className="playground-preview-box" key={activePreview.id}>
-                        <div className="box-title">
-                            <span>⚡</span> {activePreview.title}
+                            <p className="editorial-lead">
+                                The full-stack AI career preparation platform. Personalized interview strategy dossiers, real-time voice simulation, behavioral STAR teleprompter, executive compensation modeling, and code architecture scrutiny.
+                            </p>
+
+                            <div className="hero-actions-row">
+                                <Link
+                                    to={user ? "/dashboard" : "/register"}
+                                    className="btn btn-primary btn-lg hero-cta-btn"
+                                >
+                                    <span>{user ? "Enter Preparation Cockpit" : "Launch Preparation Cockpit"}</span>
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                        <line x1="5" y1="12" x2="19" y2="12" />
+                                        <polyline points="12 5 19 12 12 19" />
+                                    </svg>
+                                </Link>
+                                <Link
+                                    to="/salary-war-room"
+                                    className="btn btn-secondary btn-lg"
+                                >
+                                    <span>Explore Salary War Room</span>
+                                </Link>
+                            </div>
+
+                            <div className="hero-footnotes">
+                                <div className="footnote-item">
+                                    <span className="footnote-dot" />
+                                    <span>Zero third-party audio transmission</span>
+                                </div>
+                                <div className="footnote-item">
+                                    <span className="footnote-dot" />
+                                    <span>ATS-compliant single-column formatting</span>
+                                </div>
+                            </div>
                         </div>
-                        <p className="box-desc">{activePreview.desc}</p>
-                        <div className="box-action-row">
-                            <span className="pill-tag">{activePreview.pill}</span>
-                            <Link to={activePreview.actionPath} className="open-engine-btn">
-                                {activePreview.actionText} →
-                            </Link>
+
+                        {/* Right Column: Architectural Telemetry Chassis / Remotion Canvas (5 Columns) */}
+                        <div className="hero-chassis-col">
+                            <div className="chassis-frame">
+                                <div className="chassis-header-bar">
+                                    <div className="chassis-title">LIVE SIMULATION CHASSIS</div>
+                                    <div className="chassis-status">[STANDALONE RENDER]</div>
+                                </div>
+                                <div className="chassis-body">
+                                    <Suspense fallback={
+                                        <div className="chassis-fallback" style={{ minHeight: '380px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                            <div style={{ color: 'var(--color-stone)', fontFamily: 'var(--font-mono)', fontSize: '0.8125rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <div style={{ width: '16px', height: '16px', border: '2px solid var(--color-border)', borderTopColor: 'var(--color-orange)', borderRadius: '50%', animation: 'spin 0.6s linear infinite' }} />
+                                                <span>Initializing Remotion telemetry engine...</span>
+                                            </div>
+                                        </div>
+                                    }>
+                                        <RemotionHeroPlayer />
+                                    </Suspense>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </section>
 
-                {/* ALL 6 FEATURES MATRIX */}
-                <section className="features-section">
-                    <div className="section-header">
-                        <span className="section-badge">Comprehensive Career Armor</span>
-                        <h2>Engineered For Senior & High-Earning Talent</h2>
-                        <p>Every tool is designed with technical rigor, zero fluff, and instant tactical utility.</p>
-                    </div>
-
-                    <div className="features-grid">
-                        {FEATURES.map((f, idx) => (
+                {/* VERIFIED SYSTEM CAPABILITIES STRIP (EDITORIAL ASYMMETRY) */}
+                <section className="capabilities-strip" aria-label="Verified Platform Architecture">
+                    <div className="capabilities-grid">
+                        {VERIFIED_CAPABILITIES.map((cap) => (
                             <div
-                                key={idx}
-                                className="feature-card"
-                                style={{ '--card-accent': f.accent }}
+                                key={cap.index}
+                                className={`capability-card ${cap.isLead ? 'capability-card--lead' : ''}`}
                             >
-                                <div className="card-icon">{f.icon}</div>
-                                <h3>{f.title}</h3>
-                                <p>{f.desc}</p>
-                                <Link to={f.path} className="card-link">
-                                    Launch Tool →
-                                </Link>
+                                <div className="cap-top">
+                                    <span className="cap-index">{cap.index}</span>
+                                    <span className="cap-spec">{cap.spec}</span>
+                                </div>
+                                {cap.badge && (
+                                    <span className="cap-lead-badge">{cap.badge}</span>
+                                )}
+                                <h3 className="cap-title">{cap.title}</h3>
+                                <p className="cap-desc">{cap.desc}</p>
                             </div>
                         ))}
                     </div>
                 </section>
 
-                {/* TESTIMONIALS */}
-                <section className="testimonials-section">
-                    <div className="section-header">
-                        <h2>Trusted By Engineers At Top Tech Giants</h2>
-                        <p>See how candidates accelerated their careers and broke through compensation ceilings.</p>
+                {/* INTERACTIVE ENGINE DEMONSTRATION WORKSPACE */}
+                <section className="engine-demo-section" aria-label="Interactive Engine Demonstration">
+                    <div className="section-masthead">
+                        <div className="masthead-eyebrow">
+                            <span className="eyebrow-index">02</span>
+                            <span>INTERACTIVE SPECIFICATION</span>
+                        </div>
+                        <h2 className="section-title">Live Demonstration of Core Capabilities</h2>
+                        <p className="section-subtitle">Select an engine below to inspect its functional operation, evaluation rubrics, and tactical career utility.</p>
                     </div>
 
-                    <div className="testimonials-grid">
-                        {TESTIMONIALS.map((t, idx) => (
-                            <div key={idx} className="testimonial-card">
-                                <p className="quote-text">"{t.quote}"</p>
-                                <div className="author-info">
-                                    <div className="author-avatar">{t.initials}</div>
-                                    <div className="author-details">
-                                        <div className="name">{t.name}</div>
-                                        <div className="title">{t.title}</div>
+                    <div className="engine-tabs-bar" role="tablist" aria-label="Selectable Engine Demonstrations">
+                        {PLAYGROUND_PREVIEWS.map((tab, idx) => (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={activeTab === idx}
+                                className={`engine-tab-btn ${activeTab === idx ? 'engine-tab-btn--active' : ''}`}
+                                onClick={() => setActiveTab(idx)}
+                            >
+                                <span className="tab-idx">0{idx + 1}</span>
+                                <span className="tab-label">{tab.tabName}</span>
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="engine-preview-stage" key={activePreview.id} role="tabpanel">
+                        <div className="preview-stage-grid">
+                            {/* Left: Engine Summary & Narrative */}
+                            <div className="preview-stage-left">
+                                <span className="stage-badge">{activePreview.tag}</span>
+                                <h3 className="stage-title">{activePreview.title}</h3>
+                                <p className="stage-desc">{activePreview.desc}</p>
+                            </div>
+
+                            {/* Right: Technical Telemetry Dossier & Action */}
+                            <div className="preview-stage-right">
+                                <div className="stage-specs-box">
+                                    <div className="specs-box-title">ENGINE TELEMETRY SPEC</div>
+                                    <div className="specs-list">
+                                        {activePreview.specs.map((s, i) => (
+                                            <div key={i} className="spec-row">
+                                                <span className="spec-label">{s.label}:</span>
+                                                <span className="spec-value">{s.value}</span>
+                                            </div>
+                                        ))}
                                     </div>
+                                </div>
+                                <Link to={activePreview.actionPath} className="btn btn-primary btn-sm stage-action-btn">
+                                    <span>{activePreview.actionText}</span>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                        <line x1="5" y1="12" x2="19" y2="12" />
+                                        <polyline points="12 5 19 12 12 19" />
+                                    </svg>
+                                </Link>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                {/* 6 CORE CAPABILITIES MATRIX (EDITORIAL BROADSHEET ASYMMETRY) */}
+                <section className="matrix-section" aria-label="Core Capabilities Matrix">
+                    <div className="section-masthead">
+                        <div className="masthead-eyebrow">
+                            <span className="eyebrow-index">03</span>
+                            <span>FUNCTIONAL ARCHITECTURE</span>
+                        </div>
+                        <h2 className="section-title">Comprehensive Preparation Workspace</h2>
+                        <p className="section-subtitle">Every tool is architected to address a specific phase of the technical interview and offer negotiation process.</p>
+                    </div>
+
+                    <div className="matrix-grid">
+                        {FEATURES_MATRIX.map((item) => (
+                            <div
+                                key={item.index}
+                                className={`matrix-cell matrix-cell--${item.variant}`}
+                            >
+                                <div className="matrix-cell-content">
+                                    <div className="matrix-top">
+                                        <span className="matrix-index">{item.index}</span>
+                                        <span className="matrix-tag">{item.tag}</span>
+                                    </div>
+                                    <h3 className="matrix-title">{item.title}</h3>
+                                    <p className="matrix-desc">{item.desc}</p>
+
+                                    {item.bullets && (
+                                        <ul className="matrix-bullets">
+                                            {item.bullets.map((b, bi) => (
+                                                <li key={bi}>
+                                                    <span className="bullet-dash">—</span>
+                                                    <span>{b}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </div>
+
+                                <div className="matrix-cell-footer">
+                                    <Link to={item.path} className="matrix-link">
+                                        <span>Launch Tool</span>
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                            <line x1="5" y1="12" x2="19" y2="12" />
+                                            <polyline points="12 5 19 12 12 19" />
+                                        </svg>
+                                    </Link>
                                 </div>
                             </div>
                         ))}
                     </div>
                 </section>
 
-                {/* FOOTER */}
-                <footer className="landing-footer">
-                    <div className="footer-brand">
-                        <span>Career<span className="brand-accent">AI</span></span>
-                        <span style={{ fontSize: '0.75rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8' }}>PRO</span>
+                {/* ARCHITECTURAL RIGOR & DATA ETHICS (ASYMMETRIC COMPLIANCE SEAL) */}
+                <section className="manifesto-section" aria-label="Data Architecture and Privacy">
+                    <div className="manifesto-box">
+                        <div className="manifesto-asymmetric-grid">
+                            <div className="manifesto-aside">
+                                <div className="manifesto-eyebrow">SECURITY ARCHITECTURE</div>
+                                <h2 className="manifesto-title">Engineered for Confidential Career Mobility</h2>
+                                <div className="compliance-seal">
+                                    <div className="seal-tag">VERIFIED PROTOCOL</div>
+                                    <div className="seal-body">
+                                        <div className="seal-item">✓ Zero audio disk persistence</div>
+                                        <div className="seal-item">✓ Magic byte %PDF in-memory buffer</div>
+                                        <div className="seal-item">✓ Standard ATS single-column parse</div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="manifesto-columns">
+                                <div className="manifesto-col">
+                                    <div className="manifesto-col-index">01 / PARSING</div>
+                                    <h3 className="manifesto-col-title">In-Memory PDF Buffer</h3>
+                                    <p className="manifesto-col-desc">Candidate resumes are parsed in memory using strict magic byte `%PDF` validation. Resumes are not stored to unencrypted disks or used for public training sets.</p>
+                                </div>
+                                <div className="manifesto-col">
+                                    <div className="manifesto-col-index">02 / AUDIO</div>
+                                    <h3 className="manifesto-col-title">Client-Side Audio Safety</h3>
+                                    <p className="manifesto-col-desc">The Voice Mock Studio uses your browser's native Web Speech API. Audio stream transcription is processed locally without sending raw microphone recordings to proprietary audio archives.</p>
+                                </div>
+                                <div className="manifesto-col">
+                                    <div className="manifesto-col-index">03 / PARSER COMPLIANCE</div>
+                                    <h3 className="manifesto-col-title">Standard ATS Compliance</h3>
+                                    <p className="manifesto-col-desc">Generated strategies evaluate single-column layout readability, action verb density, and domain-relevant keyword coverage aligned with standard enterprise applicant tracking systems.</p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
-                    <div className="footer-links">
-                        <Link to="/dashboard">Dashboard</Link>
-                        <Link to="/salary-war-room">Salary War Room</Link>
-                        <Link to="/portfolio-auditor">Code Auditor</Link>
-                        <Link to="/referral-engine">Referral Engine</Link>
+                </section>
+
+                {/* EDITORIAL COLOPHON FOOTER */}
+                <footer className="editorial-footer" role="contentinfo">
+                    <div className="footer-top-row">
+                        <div className="footer-brand-block">
+                            <div className="footer-brand-title">Gen-AI Job Preparation Platform</div>
+                            <p className="footer-brand-desc">Authoritative career intelligence, voice mock simulations, behavioral answer telemetry, and compensation modeling.</p>
+                        </div>
+                        <div className="footer-nav-block">
+                            <div className="footer-nav-col">
+                                <div className="footer-col-header">PLATFORM WORKSPACES</div>
+                                <Link to="/dashboard">Career Cockpit</Link>
+                                <Link to="/salary-war-room">Salary War Room</Link>
+                                <Link to="/company-intelligence">Company Intelligence</Link>
+                            </div>
+                            <div className="footer-nav-col">
+                                <div className="footer-col-header">AUDIT &amp; OUTREACH</div>
+                                <Link to="/portfolio-auditor">Code Auditor</Link>
+                                <Link to="/referral-engine">Referral Engine</Link>
+                                <Link to="/login">Account Access</Link>
+                            </div>
+                        </div>
                     </div>
-                    <div>
-                        © 2026 CareerAI Inc. All rights reserved.
+
+                    <div className="footer-bottom-row">
+                        <div className="footer-meta">
+                            <span>BUILT WITH REACT 19 &amp; EXPRESS 5</span>
+                            <span className="meta-sep">•</span>
+                            <span>POWERED BY GOOGLE GEMINI AI</span>
+                        </div>
+                        <div className="footer-copy">
+                            © {new Date().getFullYear()} Gen-AI Job Preparation Web Application. All rights reserved.
+                        </div>
                     </div>
                 </footer>
             </div>

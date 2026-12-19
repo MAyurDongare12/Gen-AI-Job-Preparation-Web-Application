@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import '../style/interview.scss';
+import { useParams, Link } from 'react-router';
 import { useInterview } from '../hooks/useInterview.js';
-import { useNavigate, useParams, Link } from 'react-router';
 import VoiceMockModal from '../components/VoiceMockModal';
 import StarTeleprompterModal from '../components/StarTeleprompterModal';
+import { resolveAtsDisplayState } from '../utils/atsDisplayState.js';
 
 const NAV_ITEMS = [
     {
@@ -171,6 +172,9 @@ const Interview = () => {
     const [atsData, setAtsData] = useState(null);
     const [atsScore, setAtsScore] = useState(null);
     const [atsBreakdown, setAtsBreakdown] = useState(null);
+    const [atsStatus, setAtsStatus] = useState(null);
+    const [atsMessage, setAtsMessage] = useState(null);
+    const [atsError, setAtsError] = useState(null);
     const [isAtsLoading, setIsAtsLoading] = useState(false);
     const [copiedText, setCopiedText] = useState(false);
 
@@ -179,27 +183,62 @@ const Interview = () => {
         setIsStarModalOpen(true);
     };
 
-    const { report, getReportById, isFetchingReport, isDownloadingPdf, getResumePdf, getResumePdfUrl, fetchAtsResumeData, error } = useInterview();
+    const { report, getReportById, isFetchingReport, isDownloadingPdf, getResumePdf, previewResumePdf, fetchAtsResumeData, getSessionContext, isSessionActive, error } = useInterview();
     const { interviewId } = useParams();
-    const navigate = useNavigate();
+    const activeInterviewIdRef = useRef(interviewId);
 
-    const displayAtsScore = atsScore || (report?.matchScore ? Math.min(97, Math.max(86, Math.round(report.matchScore * 0.35 + 63))) : 94);
+    const atsDisplay = resolveAtsDisplayState({
+        isLoading: isAtsLoading,
+        error: atsError,
+        atsScore,
+        atsStatus
+    });
 
     const handleOpenAtsModal = async () => {
         setIsAtsModalOpen(true);
-        if (!atsData) {
+        if (!atsData && !isAtsLoading) {
+            const sessionSnapshot = getSessionContext ? getSessionContext() : null;
+            const targetReportId = interviewId;
             setIsAtsLoading(true);
+            setAtsError(null);
             try {
-                const res = await fetchAtsResumeData(interviewId);
+                const res = await fetchAtsResumeData(targetReportId);
+                if (
+                    res?.__staleSession ||
+                    (isSessionActive && !isSessionActive(sessionSnapshot)) ||
+                    activeInterviewIdRef.current !== targetReportId
+                ) {
+                    return;
+                }
                 if (res && res.resumeData) {
                     setAtsData(res.resumeData);
-                    if (res.atsScore) setAtsScore(res.atsScore);
-                    if (res.atsBreakdown) setAtsBreakdown(res.atsBreakdown);
+                    setAtsScore(typeof res.atsScore === 'number' ? res.atsScore : null);
+                    setAtsBreakdown(res.atsBreakdown || null);
+                    setAtsStatus(res.atsStatus || null);
+                    setAtsMessage(res.atsMessage || null);
+                } else {
+                    setAtsError('ATS inspection did not return structured resume data.');
+                    setAtsScore(null);
+                    setAtsStatus('calculation_failure');
                 }
             } catch (e) {
+                if (
+                    (isSessionActive && !isSessionActive(sessionSnapshot)) ||
+                    activeInterviewIdRef.current !== targetReportId
+                ) {
+                    return;
+                }
                 console.error("Failed to load ATS resume modal data:", e);
+                setAtsError(e.response?.data?.message || e.message || 'Failed to calculate ATS score and resume breakdown.');
+                setAtsScore(null);
+                setAtsStatus('calculation_failure');
             } finally {
-                setIsAtsLoading(false);
+                if (
+                    (!isSessionActive || isSessionActive(sessionSnapshot)) &&
+                    activeInterviewIdRef.current === targetReportId
+                ) {
+                    setIsAtsLoading(false);
+                }
             }
         }
     };
@@ -209,7 +248,7 @@ const Interview = () => {
         if (!d) return;
         const h = d.header || {};
         const lines = [];
-        lines.push((h.name || 'CANDIDATE NAME').toUpperCase());
+        if (h.name) lines.push(h.name.toUpperCase());
         if (h.title) lines.push(h.title);
         const contact = [h.email, h.phone, h.location, h.linkedin, h.github].filter(Boolean).join(' | ');
         if (contact) lines.push(contact);
@@ -277,8 +316,16 @@ const Interview = () => {
         setTimeout(() => setCopiedText(false), 2200);
     };
 
-    // Fetch report by ID when mounted
+    // Fetch report by ID when mounted and reset local ATS inspection cache when report changes
     useEffect(() => {
+        activeInterviewIdRef.current = interviewId;
+        setAtsData(null);
+        setAtsScore(null);
+        setAtsBreakdown(null);
+        setAtsStatus(null);
+        setAtsMessage(null);
+        setAtsError(null);
+        setIsAtsLoading(false);
         if (interviewId) {
             getReportById(interviewId);
         }
@@ -410,16 +457,21 @@ const Interview = () => {
                         <div className='ats-quick-scorecard'>
                             <div className='ats-score-badge'>
                                 <span className='ats-score-badge__pulse' />
-                                <span className='ats-score-badge__score'>{displayAtsScore} / 100</span>
-                                <span className='ats-score-badge__label'>ATS Score</span>
+                                <span className='ats-score-badge__score'>
+                                    {atsDisplay.scoreBadgeText}
+                                </span>
+                                <span className='ats-score-badge__label'>
+                                    {atsDisplay.sidebarLabel}
+                                </span>
                             </div>
                             <p className='ats-quick-scorecard__tagline'>Harvard Standard • Single-Column</p>
                         </div>
 
                         {/* Direct Native PDF Download */}
-                        <a
-                            href={getResumePdfUrl ? getResumePdfUrl(interviewId, false) : '#'}
-                            download
+                        <button
+                            type='button'
+                            onClick={() => getResumePdf(interviewId)}
+                            disabled={isDownloadingPdf}
                             className='button primary-button resume-download-btn'
                             id='download-resume-btn'
                             title='Download ATS-Optimized Resume (.PDF)'
@@ -427,8 +479,8 @@ const Interview = () => {
                             <svg height="15" width="15" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
                                 <path d="M10.6144 17.7956 11.492 15.7854C12.2731 13.9966 13.6789 12.5726 15.4325 11.7942L17.8482 10.7219C18.6162 10.381 18.6162 9.26368 17.8482 8.92277L15.5079 7.88394C13.7092 7.08552 12.2782 5.60881 11.5105 3.75894L10.6215 1.61673C10.2916.821765 9.19319.821767 8.8633 1.61673L7.97427 3.75892C7.20657 5.60881 5.77553 7.08552 3.97685 7.88394L1.63658 8.92277C.868537 9.26368.868536 10.381 1.63658 10.7219L4.0523 11.7942C5.80589 12.5726 7.21171 13.9966 7.99275 15.7854L8.8704 17.7956C9.20776 18.5682 10.277 18.5682 10.6144 17.7956ZM19.4014 22.6899 19.6482 22.1242C20.0882 21.1156 20.8807 20.3125 21.8695 19.8732L22.6299 19.5353C23.0412 19.3526 23.0412 18.7549 22.6299 18.5722L21.9121 18.2532C20.8978 17.8026 20.0911 16.9698 19.6586 15.9269L19.4052 15.3156C19.2285 14.8896 18.6395 14.8896 18.4628 15.3156L18.2094 15.9269C17.777 16.9698 16.9703 17.8026 15.956 18.2532L15.2381 18.5722C14.8269 18.7549 14.8269 19.3526 15.2381 19.5353L15.9985 19.8732C16.9874 20.3125 17.7798 21.1156 18.2198 22.1242L18.4667 22.6899C18.6473 23.104 19.2207 23.104 19.4014 22.6899Z"></path>
                             </svg>
-                            Download ATS Resume (.PDF)
-                        </a>
+                            {isDownloadingPdf ? 'Generating PDF...' : 'Download ATS Resume (.PDF)'}
+                        </button>
 
                         {/* Inspect ATS Resume Modal Button */}
                         <button
@@ -448,12 +500,13 @@ const Interview = () => {
                         </button>
 
                         {/* Open in new tab link */}
-                        <a
-                            href={getResumePdfUrl ? getResumePdfUrl(interviewId, true) : '#'}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                        <button
+                            type="button"
+                            onClick={() => previewResumePdf(interviewId)}
+                            disabled={isDownloadingPdf}
                             className="resume-preview-link"
                             title="Open raw PDF directly in a new browser tab"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left', font: 'inherit', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
                         >
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
@@ -461,7 +514,7 @@ const Interview = () => {
                                 <line x1="10" y1="14" x2="21" y2="3"></line>
                             </svg>
                             Preview PDF in New Tab
-                        </a>
+                        </button>
                     </div>
                 </nav>
 
@@ -623,13 +676,15 @@ const Interview = () => {
                         <div className='ats-modal-header'>
                             <div className='ats-modal-header__title-group'>
                                 <div className='ats-score-pill'>
-                                    <span className='ats-score-pill__num'>{displayAtsScore}</span>
+                                    <span className='ats-score-pill__num'>{atsDisplay.scoreText}</span>
                                     <span className='ats-score-pill__denom'>/100</span>
-                                    <span className='ats-score-pill__status'>ATS Optimized</span>
+                                    <span className='ats-score-pill__status'>
+                                        {atsDisplay.statusLabel}
+                                    </span>
                                 </div>
                                 <div>
                                     <h3 className='ats-modal-title'>ATS Resume Inspector &amp; Scorecard</h3>
-                                    <p className='ats-modal-subtitle'>Harvard Single-Column Format • Google XYZ Formula • 100% Parser Compliant</p>
+                                    <p className='ats-modal-subtitle'>Harvard Single-Column Format • Verified Grounding • Parser Compliant</p>
                                 </div>
                             </div>
                             <button
@@ -645,31 +700,39 @@ const Interview = () => {
                         {/* Top Metrics Audit Bar */}
                         <div className='ats-audit-bar'>
                             <div className='ats-audit-item'>
-                                <span className='ats-audit-item__icon'>✓</span>
+                                <span className='ats-audit-item__icon'>
+                                    {atsBreakdown ? (atsBreakdown.layout?.pass === false ? '!' : '✓') : '•'}
+                                </span>
                                 <div>
                                     <span className='ats-audit-item__title'>{atsBreakdown?.layout?.title || 'Layout'}</span>
-                                    <span className='ats-audit-item__desc'>{atsBreakdown?.layout?.desc || 'Single Column (FAANG/Ivy)'}</span>
+                                    <span className='ats-audit-item__desc'>{atsBreakdown?.layout?.desc || 'Pending verification'}</span>
                                 </div>
                             </div>
                             <div className='ats-audit-item'>
-                                <span className='ats-audit-item__icon'>✓</span>
+                                <span className='ats-audit-item__icon'>
+                                    {atsBreakdown ? (atsBreakdown.xyzFormula?.pass === false ? '!' : '✓') : '•'}
+                                </span>
                                 <div>
                                     <span className='ats-audit-item__title'>{atsBreakdown?.xyzFormula?.title || 'Impact Metrics'}</span>
-                                    <span className='ats-audit-item__desc'>{atsBreakdown?.xyzFormula?.desc || 'Google XYZ Action Formula'}</span>
+                                    <span className='ats-audit-item__desc'>{atsBreakdown?.xyzFormula?.desc || 'Pending verification'}</span>
                                 </div>
                             </div>
                             <div className='ats-audit-item'>
-                                <span className='ats-audit-item__icon'>✓</span>
+                                <span className='ats-audit-item__icon'>
+                                    {atsBreakdown ? (atsBreakdown.parseSafety?.pass === false ? '!' : '✓') : '•'}
+                                </span>
                                 <div>
                                     <span className='ats-audit-item__title'>{atsBreakdown?.parseSafety?.title || 'Parse Safety'}</span>
-                                    <span className='ats-audit-item__desc'>{atsBreakdown?.parseSafety?.desc || '0 Tables, 0 Columns, 0 Emojis'}</span>
+                                    <span className='ats-audit-item__desc'>{atsBreakdown?.parseSafety?.desc || 'Pending verification'}</span>
                                 </div>
                             </div>
                             <div className='ats-audit-item'>
-                                <span className='ats-audit-item__icon'>✓</span>
+                                <span className='ats-audit-item__icon'>
+                                    {atsBreakdown ? (atsBreakdown.keywords?.pass === false ? '!' : '✓') : '•'}
+                                </span>
                                 <div>
                                     <span className='ats-audit-item__title'>{atsBreakdown?.keywords?.title || 'Skill Taxonomy'}</span>
-                                    <span className='ats-audit-item__desc'>{atsBreakdown?.keywords?.desc || 'Categorized ATS Keywords'}</span>
+                                    <span className='ats-audit-item__desc'>{atsBreakdown?.keywords?.desc || 'Pending verification'}</span>
                                 </div>
                             </div>
                         </div>
@@ -677,16 +740,17 @@ const Interview = () => {
                         {/* Modal Actions Bar */}
                         <div className='ats-modal-actions'>
                             <div className='ats-modal-actions__left'>
-                                <a
-                                    href={getResumePdfUrl ? getResumePdfUrl(interviewId, false) : '#'}
-                                    download
+                                <button
+                                    type='button'
+                                    onClick={() => getResumePdf(interviewId)}
+                                    disabled={isDownloadingPdf}
                                     className='button primary-button ats-action-btn'
                                 >
                                     <svg height="14" width="14" viewBox="0 0 24 24" fill="currentColor">
                                         <path d="M10.6144 17.7956 11.492 15.7854C12.2731 13.9966 13.6789 12.5726 15.4325 11.7942L17.8482 10.7219C18.6162 10.381 18.6162 9.26368 17.8482 8.92277L15.5079 7.88394C13.7092 7.08552 12.2782 5.60881 11.5105 3.75894L10.6215 1.61673C10.2916.821765 9.19319.821767 8.8633 1.61673L7.97427 3.75892C7.20657 5.60881 5.77553 7.08552 3.97685 7.88394L1.63658 8.92277C.868537 9.26368.868536 10.381 1.63658 10.7219L4.0523 11.7942C5.80589 12.5726 7.21171 13.9966 7.99275 15.7854L8.8704 17.7956C9.20776 18.5682 10.277 18.5682 10.6144 17.7956ZM19.4014 22.6899 19.6482 22.1242C20.0882 21.1156 20.8807 20.3125 21.8695 19.8732L22.6299 19.5353C23.0412 19.3526 23.0412 18.7549 22.6299 18.5722L21.9121 18.2532C20.8978 17.8026 20.0911 16.9698 19.6586 15.9269L19.4052 15.3156C19.2285 14.8896 18.6395 14.8896 18.4628 15.3156L18.2094 15.9269C17.777 16.9698 16.9703 17.8026 15.956 18.2532L15.2381 18.5722C14.8269 18.7549 14.8269 19.3526 15.2381 19.5353L15.9985 19.8732C16.9874 20.3125 17.7798 21.1156 18.2198 22.1242L18.4667 22.6899C18.6473 23.104 19.2207 23.104 19.4014 22.6899Z"></path>
                                     </svg>
-                                    Download PDF
-                                </a>
+                                    {isDownloadingPdf ? 'Generating...' : 'Download PDF'}
+                                </button>
                                 <button
                                     type='button'
                                     onClick={handleCopyAtsPlain}
@@ -710,14 +774,15 @@ const Interview = () => {
                                 </button>
                             </div>
                             <div className='ats-modal-actions__right'>
-                                <a
-                                    href={getResumePdfUrl ? getResumePdfUrl(interviewId, true) : '#'}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                <button
+                                    type='button'
+                                    onClick={() => previewResumePdf(interviewId)}
+                                    disabled={isDownloadingPdf}
                                     className='ats-raw-link'
+                                    style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit' }}
                                 >
-                                    Open Raw PDF ↗
-                                </a>
+                                    {isDownloadingPdf ? 'Loading PDF...' : 'Open Raw PDF ↗'}
+                                </button>
                             </div>
                         </div>
 
@@ -728,11 +793,35 @@ const Interview = () => {
                                     <div className='interview-spinner' />
                                     <p>Formatting ATS single-column document &amp; verifying parser score...</p>
                                 </div>
+                            ) : atsError ? (
+                                <div className='ats-empty-state'>
+                                    <p style={{ color: '#f85149', fontWeight: 600 }}>ATS Calculation Failed</p>
+                                    <p>{atsError}</p>
+                                    <button
+                                        type='button'
+                                        onClick={handleOpenAtsModal}
+                                        className='button primary-button'
+                                    >
+                                        Retry ATS Inspection
+                                    </button>
+                                </div>
                             ) : atsData ? (
                                 <div className='ats-resume-paper'>
+                                    {atsMessage && (
+                                        <p style={{ margin: '0 0 12px 0', padding: '8px 12px', background: 'rgba(227, 179, 65, 0.12)', border: '1px solid rgba(227, 179, 65, 0.35)', borderRadius: '6px', color: '#9a6700', fontSize: '0.85rem' }}>
+                                            {atsMessage}
+                                        </p>
+                                    )}
+                                    {!atsData.header?.name && (
+                                        <p style={{ margin: '0 0 12px 0', padding: '8px 12px', background: 'rgba(110, 118, 129, 0.1)', border: '1px solid rgba(110, 118, 129, 0.25)', borderRadius: '6px', color: '#57606a', fontSize: '0.83rem' }}>
+                                            Candidate full name not provided in your resume text — add your full name before submitting applications.
+                                        </p>
+                                    )}
                                     {/* Header */}
                                     <header className='ats-resume-header'>
-                                        <h1 className='ats-resume-name'>{atsData.header?.name || 'CANDIDATE NAME'}</h1>
+                                        {atsData.header?.name && (
+                                            <h1 className='ats-resume-name'>{atsData.header.name}</h1>
+                                        )}
                                         {atsData.header?.title && (
                                             <p className='ats-resume-role'>{atsData.header.title}</p>
                                         )}

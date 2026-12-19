@@ -11,23 +11,21 @@ const NotFound = () => {
             justifyContent: 'center',
             textAlign: 'center',
             padding: '2rem',
-            color: '#e6edf3'
+            backgroundColor: 'var(--bg-base)',
+            color: 'var(--text-primary)'
         }}>
-            <h1 style={{ fontSize: '4rem', fontWeight: '800', margin: '0', color: '#ff2d78' }}>404</h1>
-            <h2 style={{ fontSize: '1.5rem', margin: '0.5rem 0 1rem' }}>Page Not Found</h2>
-            <p style={{ color: '#7d8590', maxWidth: '400px', marginBottom: '1.5rem' }}>
-                The page you are looking for might have been removed, had its name changed, or is temporarily unavailable.
+            <span className="eyebrow" style={{ marginBottom: '1rem' }}>ERROR 404</span>
+            <h1 style={{ fontSize: '3.5rem', fontWeight: '800', margin: '0 0 0.5rem', color: 'var(--accent-primary)' }}>
+                404
+            </h1>
+            <h2 style={{ fontSize: '1.5rem', margin: '0 0 1rem', color: 'var(--text-primary)' }}>
+                Coordinate Not Found
+            </h2>
+            <p style={{ color: 'var(--text-muted)', maxWidth: '440px', marginBottom: '2rem', fontSize: '0.9375rem', lineHeight: '1.6' }}>
+                The requested URL does not match any route in the career intelligence matrix. It may have been relocated or archived.
             </p>
-            <Link to="/" style={{
-                background: 'linear-gradient(135deg, #ff2d78 0%, #ff6b9d 100%)',
-                color: '#ffffff',
-                padding: '0.65rem 1.25rem',
-                borderRadius: '8px',
-                textDecoration: 'none',
-                fontWeight: '600',
-                boxShadow: '0 4px 12px rgba(255, 45, 120, 0.3)'
-            }}>
-                Return to Dashboard
+            <Link to="/dashboard" className="btn btn-primary btn-md">
+                Return to Career Cockpit
             </Link>
         </div>
     );

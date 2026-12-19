@@ -1,11 +1,10 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect } from 'react';
 import { Player } from '@remotion/player';
 import { RemotionHeroComposition } from './RemotionHeroComposition';
 
 export const RemotionHeroPlayer = () => {
     const playerRef = useRef(null);
     const containerRef = useRef(null);
-    const [inView, setInView] = useState(true);
 
     useEffect(() => {
         const el = containerRef.current;
@@ -14,7 +13,6 @@ export const RemotionHeroPlayer = () => {
         const observer = new IntersectionObserver(
             ([entry]) => {
                 const visible = entry.isIntersecting;
-                setInView(visible);
                 if (playerRef.current) {
                     try {
                         if (visible) {
@@ -36,7 +34,6 @@ export const RemotionHeroPlayer = () => {
 
     return (
         <div className="remotion-hero-player-wrapper" ref={containerRef}>
-            <div className="player-glow-backdrop" />
             <div className="player-hardware-frame">
                 <Player
                     ref={playerRef}
@@ -48,7 +45,7 @@ export const RemotionHeroPlayer = () => {
                     style={{
                         width: '100%',
                         aspectRatio: '840 / 440',
-                        borderRadius: '16px',
+                        borderRadius: '4px',
                         overflow: 'hidden',
                         display: 'block',
                         transform: 'translateZ(0)',
@@ -56,12 +53,15 @@ export const RemotionHeroPlayer = () => {
                     }}
                     autoPlay
                     loop
+                    muted
+                    numberOfSharedAudioTags={0}
+                    acknowledgeRemotionLicense
                     showControls={false}
                 />
             </div>
             <div className="player-caption">
                 <span className="live-dot" />
-                <span>Programmatic Remotion Live Render • 4-Engine Cockpit Telemetry</span>
+                <span>Programmatic Remotion Live Canvas • Career Intelligence Telemetry</span>
             </div>
         </div>
     );

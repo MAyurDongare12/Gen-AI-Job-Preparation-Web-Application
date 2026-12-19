@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { getCompanyIntelligenceApi } from '../../interview/services/interview.api';
 import '../style/CompanyIntelligence.scss';
 
@@ -12,21 +12,28 @@ const POPULAR_COMPANIES = [
 ];
 
 export default function CompanyIntelligence() {
-    const [companyInput, setCompanyInput] = useState('Stripe');
-    const [roleInput, setRoleInput] = useState('Senior Full Stack Engineer');
+    const [companyInput, setCompanyInput] = useState('');
+    const [roleInput, setRoleInput] = useState('');
+    const [validationError, setValidationError] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [dossier, setDossier] = useState(null);
     const [copiedIndex, setCopiedIndex] = useState(null);
 
     const handleFetchDossier = async (companyNameOverride) => {
-        const targetCompany = companyNameOverride || companyInput;
-        if (!targetCompany.trim()) return;
+        const targetCompany = (companyNameOverride || companyInput).trim();
+        const targetRole = roleInput.trim();
 
+        if (!targetCompany || !targetRole) {
+            setValidationError("Please enter both your target company and engineering role.");
+            return;
+        }
+
+        setValidationError('');
         setIsLoading(true);
         try {
             const res = await getCompanyIntelligenceApi({
                 companyName: targetCompany,
-                role: roleInput
+                role: targetRole
             });
 
             if (res && res.data) {
@@ -39,11 +46,6 @@ export default function CompanyIntelligence() {
             setIsLoading(false);
         }
     };
-
-    // Auto-fetch default company on mount
-    useEffect(() => {
-        handleFetchDossier('Stripe');
-    }, []);
 
     const handleCopyQuestion = (text, idx) => {
         navigator.clipboard.writeText(text);
@@ -80,7 +82,10 @@ export default function CompanyIntelligence() {
                         <input
                             type="text"
                             value={companyInput}
-                            onChange={e => setCompanyInput(e.target.value)}
+                            onChange={e => {
+                                setCompanyInput(e.target.value);
+                                if (validationError) setValidationError('');
+                            }}
                             placeholder="Enter any tech company or startup (e.g. Stripe, OpenAI, Airbnb)"
                         />
                     </div>
@@ -90,7 +95,10 @@ export default function CompanyIntelligence() {
                         <input
                             type="text"
                             value={roleInput}
-                            onChange={e => setRoleInput(e.target.value)}
+                            onChange={e => {
+                                setRoleInput(e.target.value);
+                                if (validationError) setValidationError('');
+                            }}
                             placeholder="e.g. Senior Software Engineer"
                         />
                     </div>
@@ -108,6 +116,29 @@ export default function CompanyIntelligence() {
                             </>
                         )}
                     </button>
+
+                    {validationError && (
+                        <div
+                            className="intel-validation-error"
+                            role="alert"
+                            style={{
+                                gridColumn: '1 / -1',
+                                color: '#f85149',
+                                fontSize: 'var(--text-sm, 0.875rem)',
+                                background: 'rgba(248, 81, 73, 0.1)',
+                                border: '1px solid rgba(248, 81, 73, 0.3)',
+                                padding: '0.625rem 0.875rem',
+                                borderRadius: 'var(--radius-md, 6px)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem',
+                                marginTop: '0.25rem'
+                            }}
+                        >
+                            <span>⚠️</span>
+                            <span>{validationError}</span>
+                        </div>
+                    )}
                 </form>
 
                 {/* Popular Company Fast Chips */}
@@ -134,7 +165,7 @@ export default function CompanyIntelligence() {
             </div>
 
             {/* ── Intelligence Dossier Output ── */}
-            {dossier && (
+            {dossier ? (
                 <div className="dossier-layout">
                     
                     {/* Top Overview Banner */}
@@ -149,7 +180,7 @@ export default function CompanyIntelligence() {
                                     <p className="role-target">Intelligence Profile for <strong>{dossier.role}</strong></p>
                                 </div>
                             </div>
-                            <span className="verified-badge">✓ Verified Loop Architecture</span>
+                            <span className="verified-badge">AI-Synthesized Loop Architecture</span>
                         </div>
                         <p className="overview-narrative">{dossier.overview}</p>
                     </div>
@@ -160,7 +191,7 @@ export default function CompanyIntelligence() {
                             <span className="section-num">01</span>
                             <div>
                                 <h3 className="section-title">Interview Loop Architecture</h3>
-                                <p className="section-subtitle">Verified stage-by-stage evaluation pipeline and focus criteria</p>
+                                <p className="section-subtitle">Typical interview stages and evaluation focus</p>
                             </div>
                         </div>
 
@@ -272,7 +303,66 @@ export default function CompanyIntelligence() {
                         </div>
                     )}
                 </div>
-            )}
+            ) : !isLoading ? (
+                <div
+                    className="intel-empty-state"
+                    style={{
+                        maxWidth: 'var(--container-max)',
+                        margin: '0 auto',
+                        width: '100%',
+                        background: 'var(--surface-1)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 'var(--radius-xl)',
+                        padding: 'var(--space-12) var(--space-6)',
+                        textAlign: 'center',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 'var(--space-3)',
+                        boxShadow: 'var(--shadow-sm)'
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '2rem',
+                            lineHeight: 1,
+                            width: '56px',
+                            height: '56px',
+                            borderRadius: '50%',
+                            background: 'var(--surface-2)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            border: '1px solid var(--border-subtle)',
+                            marginBottom: 'var(--space-1)'
+                        }}
+                    >
+                        🏢
+                    </div>
+                    <h3
+                        style={{
+                            fontSize: 'var(--text-lg)',
+                            fontWeight: 700,
+                            color: 'var(--text-primary)',
+                            margin: 0
+                        }}
+                    >
+                        Target a Company to Generate an Intelligence Dossier
+                    </h3>
+                    <p
+                        style={{
+                            fontSize: 'var(--text-sm)',
+                            color: 'var(--text-secondary)',
+                            maxWidth: '560px',
+                            margin: 0,
+                            lineHeight: 'var(--leading-relaxed)'
+                        }}
+                    >
+                        Enter any company or startup above, specify your target engineering role, or select one of the popular intel targets to explore typical interview stages, architecture DNA, and high-impact reverse questions.
+                    </p>
+                </div>
+            ) : null}
         </div>
     );
 }

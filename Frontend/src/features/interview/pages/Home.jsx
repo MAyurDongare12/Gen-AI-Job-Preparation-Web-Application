@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import '../style/home.scss';
+import { useNavigate, Link } from 'react-router';
 import { useInterview } from '../hooks/useInterview.js';
-import { useNavigate } from 'react-router';
+import { useAuth } from '../../auth/hooks/useAuth';
+import '../style/home.scss';
 
 const GENERATION_STEPS = [
     { title: "Analyzing Profile & Resume", detail: "Extracting skills, experience, and domain strengths..." },
@@ -10,8 +11,50 @@ const GENERATION_STEPS = [
     { title: "Formulating Strategy & Roadmap", detail: "Building day-by-day roadmap and calculating match score..." }
 ];
 
+const INTELLIGENCE_TOOLS = [
+    {
+        title: "Salary War Room",
+        path: "/salary-war-room",
+        badge: "COMPENSATION",
+        desc: "P25–P90 percentile distributions, counter-offer modeling & negotiation scripts.",
+        tag: "MARKET BENCHMARK"
+    },
+    {
+        title: "Company Intelligence",
+        path: "/company-intelligence",
+        badge: "INSIDER LOOP",
+        desc: "Engineering loop breakdown, culture DNA vectors, and interviewer questions.",
+        tag: "HIRING BAR"
+    },
+    {
+        title: "Staff Code Auditor",
+        path: "/portfolio-auditor",
+        badge: "ARCHITECTURE",
+        desc: "Distributed race condition scrutiny, scaling bottlenecks, and live defense scripts.",
+        tag: "SYSTEM DESIGN"
+    },
+    {
+        title: "Referral Engine",
+        path: "/referral-engine",
+        badge: "OUTREACH",
+        desc: "High-converting 3-tier networking pitches calibrated strictly under 100 words.",
+        tag: "NETWORKING"
+    }
+];
+
 const Home = () => {
-    const { isGenerating, isFetchingReports, generateReport, reports, getReports, deleteReport, error, setError } = useInterview();
+    const {
+        isGenerating,
+        isFetchingReports,
+        generateReport,
+        reports,
+        getReports,
+        deleteReport,
+        error,
+        setError
+    } = useInterview();
+
+    const { user } = useAuth();
     const [jobDescription, setJobDescription] = useState("");
     const [selfDescription, setSelfDescription] = useState("");
     const [selectedFile, setSelectedFile] = useState(null);
@@ -44,12 +87,12 @@ const Home = () => {
     const handleFileChange = (file) => {
         if (!file) return;
         if (file.size > 5 * 1024 * 1024) {
-            setError("Resume file size exceeds 5MB limit. Please upload a smaller PDF or DOCX.");
+            setError("Resume file size exceeds 5MB limit. Please upload a smaller PDF resume.");
             return;
         }
-        const validTypes = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword'];
-        if (!validTypes.includes(file.type) && !file.name.endsWith('.pdf') && !file.name.endsWith('.docx')) {
-            setError("Invalid file format. Please upload a PDF or DOCX file.");
+        const validTypes = ['application/pdf', 'application/x-pdf'];
+        if (!validTypes.includes(file.type) && !file.name.toLowerCase().endsWith('.pdf')) {
+            setError("Invalid file format. Only text-based PDF resumes (.pdf) up to 5MB are supported.");
             return;
         }
         setError(null);
@@ -109,21 +152,21 @@ const Home = () => {
             if (data && data._id) {
                 navigate(`/interview/${data._id}`);
             }
-        } catch (err) {
-            // Error is already populated in context
+        } catch {
+            // Error is handled in context
         }
     };
 
     const handleDeleteReport = async (e, id) => {
         e.stopPropagation();
-        if (!window.confirm("Are you sure you want to delete this interview plan?")) {
+        if (!window.confirm("Are you sure you want to permanently delete this interview dossier?")) {
             return;
         }
         try {
             setDeletingId(id);
             await deleteReport(id);
-        } catch (err) {
-            // error set in context
+        } catch {
+            // Error handled in context
         } finally {
             setDeletingId(null);
         }
@@ -139,314 +182,418 @@ const Home = () => {
     const charCount = jobDescription.length;
 
     return (
-        <div className='home-page'>
-            {/* AI Generation Loading Modal */}
-            {isGenerating && (
-                <div className='generation-overlay'>
-                    <div className='generation-modal'>
-                        <div className='generation-spinner-glow'>
-                            <div className='generation-spinner' />
-                        </div>
-                        <h2>Crafting Your Personalized Strategy</h2>
-                        <p className='generation-subtitle'>Our Gemini 2.5 AI is synthesizing your tailored interview playbook...</p>
+        <div className="cockpit-root">
+            <div className="cockpit-container">
 
-                        <div className='generation-steps'>
-                            {GENERATION_STEPS.map((step, idx) => (
-                                <div
-                                    key={idx}
-                                    className={`generation-step ${idx === progressStep ? 'generation-step--active' : idx < progressStep ? 'generation-step--completed' : ''}`}
-                                >
-                                    <div className='step-indicator'>
-                                        {idx < progressStep ? (
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
-                                        ) : (
-                                            <span>{idx + 1}</span>
-                                        )}
-                                    </div>
-                                    <div className='step-info'>
-                                        <h4>{step.title}</h4>
-                                        <p>{step.detail}</p>
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-
-                        <div className='generation-bar'>
-                            <div
-                                className='generation-bar__fill'
-                                style={{ width: `${((progressStep + 1) / GENERATION_STEPS.length) * 100}%` }}
-                            />
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* Page Header */}
-            <header className='page-header'>
-                <div className='hero-pill'>
-                    <span className='pill-dot' />
-                    Powered by Google Gemini 2.5 Flash
-                </div>
-                <h1>Create Your Custom <span className='highlight'>Interview Plan</span></h1>
-                <p>Let our AI analyze the job requirements and your unique profile to build an unbeatable, targeted interview strategy.</p>
-            </header>
-
-            {error && (
-                <div className="error-alert">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="12" cy="12" r="10" />
-                        <line x1="12" y1="8" x2="12" y2="12" />
-                        <line x1="12" y1="16" x2="12.01" y2="16" />
-                    </svg>
-                    <span>{error}</span>
-                    <button className="error-close" onClick={() => setError(null)}>&times;</button>
-                </div>
-            )}
-
-            {/* Main Interactive Card */}
-            <div className='interview-card'>
-                <div className='interview-card__body'>
-
-                    {/* Left Panel - Job Description */}
-                    <div className='panel panel--left'>
-                        <div className='panel__header'>
-                            <span className='panel__icon'>
-                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <rect x="2" y="7" width="20" height="14" rx="2" ry="2" />
-                                    <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16" />
-                                </svg>
-                            </span>
-                            <h2>Target Job Description</h2>
-                            <span className='badge badge--required'>Required</span>
-                        </div>
-                        <textarea
-                            value={jobDescription}
-                            onChange={(e) => setJobDescription(e.target.value)}
-                            className='panel__textarea'
-                            placeholder={`Paste the full job description here...\ne.g. 'Senior Frontend Engineer at Stripe requires deep React expertise, system design, and API integration...'`}
-                            maxLength={5000}
-                        />
-                        <div className={`char-counter ${charCount > 4500 ? 'char-counter--warning' : ''}`}>
-                            {charCount} / 5000 chars
-                        </div>
+                {/* 1. WORKSTATION MASTHEAD & TELEMETRY STRIP */}
+                <header className="cockpit-masthead" role="banner">
+                    <div className="cockpit-masthead__slug">
+                        <span className="slug-tag">WORKSPACE</span>
+                        <span className="slug-sep">/</span>
+                        <span className="slug-label">PREPARATION COCKPIT</span>
+                        <span className="slug-sep">/</span>
+                        <span className="slug-status">SESSION ACTIVE</span>
                     </div>
 
-                    {/* Vertical Divider */}
-                    <div className='panel-divider' />
-
-                    {/* Right Panel - Profile */}
-                    <div className='panel panel--right'>
-                        <div className='panel__header'>
-                            <span className='panel__icon'>
-                                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                                    <circle cx="12" cy="7" r="4" />
-                                </svg>
-                            </span>
-                            <h2>Your Profile</h2>
+                    <div className="cockpit-masthead__grid">
+                        <div className="cockpit-masthead__title-area">
+                            <h1 className="cockpit-display-title">
+                                Career Intelligence <span className="text-accent">Console.</span>
+                            </h1>
+                            <p className="cockpit-display-desc">
+                                Synthesize tailored interview dossiers, practice real-time oral simulations, analyze compensation curves, and audit architecture defense scripts.
+                            </p>
                         </div>
 
-                        {/* Upload Resume */}
-                        <div className='upload-section'>
-                            <label className='section-label'>
-                                Upload Resume
-                                <span className='badge badge--best'>Best Results</span>
-                            </label>
-
-                            {selectedFile ? (
-                                <div className='file-selected-box'>
-                                    <div className='file-icon'>
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                                            <polyline points="14 2 14 8 20 8" />
-                                            <line x1="16" y1="13" x2="8" y2="13" />
-                                            <line x1="16" y1="17" x2="8" y2="17" />
-                                            <polyline points="10 9 9 9 8 9" />
-                                        </svg>
-                                    </div>
-                                    <div className='file-details'>
-                                        <p className='file-name'>{selectedFile.name}</p>
-                                        <p className='file-size'>{formatFileSize(selectedFile.size)} &bull; Attached</p>
-                                    </div>
-                                    <button
-                                        type='button'
-                                        onClick={handleRemoveFile}
-                                        className='file-remove-btn'
-                                        title='Remove file'
-                                        aria-label='Remove resume'
-                                    >
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <line x1="18" y1="6" x2="6" y2="18" />
-                                            <line x1="6" y1="6" x2="18" y2="18" />
-                                        </svg>
-                                    </button>
-                                </div>
-                            ) : (
-                                <label
-                                    className={`dropzone ${isDragging ? 'dropzone--dragging' : ''}`}
-                                    htmlFor='resume'
-                                    onDragOver={handleDragOver}
-                                    onDragLeave={handleDragLeave}
-                                    onDrop={handleDrop}
-                                >
-                                    <span className='dropzone__icon'>
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                            <polyline points="16 16 12 12 8 16" />
-                                            <line x1="12" y1="12" x2="12" y2="21" />
-                                            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
-                                        </svg>
-                                    </span>
-                                    <p className='dropzone__title'>Click to upload or drag &amp; drop</p>
-                                    <p className='dropzone__subtitle'>PDF or DOCX (Max 5MB)</p>
-                                    <input
-                                        ref={resumeInputRef}
-                                        hidden
-                                        type='file'
-                                        id='resume'
-                                        name='resume'
-                                        accept='.pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                                        onChange={(e) => {
-                                            if (e.target.files && e.target.files[0]) {
-                                                handleFileChange(e.target.files[0]);
-                                            }
-                                        }}
-                                    />
-                                </label>
-                            )}
-                        </div>
-
-                        {/* OR Divider */}
-                        <div className='or-divider'><span>OR</span></div>
-
-                        {/* Quick Self-Description */}
-                        <div className='self-description'>
-                            <label className='section-label' htmlFor='selfDescription'>Quick Self-Description</label>
-                            <textarea
-                                value={selfDescription}
-                                onChange={(e) => setSelfDescription(e.target.value)}
-                                id='selfDescription'
-                                name='selfDescription'
-                                className='panel__textarea panel__textarea--short'
-                                placeholder="Briefly describe your background, core skills, years of experience, and key accomplishments..."
-                            />
-                        </div>
-
-                        {/* Info Box */}
-                        <div className='info-box'>
-                            <span className='info-box__icon'>
-                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                                    <circle cx="12" cy="12" r="10" />
-                                    <line x1="12" y1="8" x2="12" y2="12" stroke="#1a1f27" strokeWidth="2" />
-                                    <line x1="12" y1="16" x2="12.01" y2="16" stroke="#1a1f27" strokeWidth="2" />
-                                </svg>
-                            </span>
-                            <p>Either a <strong>Resume</strong> or a <strong>Self Description</strong> is required to generate a personalized plan.</p>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Card Footer */}
-                <div className='interview-card__footer'>
-                    <span className='footer-info'>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ verticalAlign: 'middle', marginRight: '4px' }}>
-                            <circle cx="12" cy="12" r="10" />
-                            <polyline points="12 6 12 12 16 14" />
-                        </svg>
-                        Tailored Strategy Generation &bull; Approx 15-25 seconds
-                    </span>
-                    <button
-                        onClick={handleGenerateReport}
-                        disabled={isGenerating}
-                        className={`generate-btn ${isGenerating ? 'generate-btn--loading' : ''}`}
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 17l-6.2 4.3 2.4-7.4L2 9.4h7.6z" />
-                        </svg>
-                        Generate My Interview Strategy
-                    </button>
-                </div>
-            </div>
-
-            {/* Recent Reports List */}
-            <section className='recent-reports'>
-                <div className='recent-reports__header'>
-                    <h2>My Interview Roadmaps</h2>
-                    <span className='recent-count'>{reports.length} {reports.length === 1 ? 'plan' : 'plans'}</span>
-                </div>
-
-                {isFetchingReports ? (
-                    <div className='reports-loading-skeleton'>
-                        <div className='skeleton-card' />
-                        <div className='skeleton-card' />
-                    </div>
-                ) : reports.length > 0 ? (
-                    <div className='reports-list'>
-                        {reports.map((item) => (
-                            <div
-                                key={item._id}
-                                className='report-item'
-                                onClick={() => navigate(`/interview/${item._id}`)}
-                            >
-                                <div className='report-item__top'>
-                                    <span className={`match-score-badge ${item.matchScore >= 80 ? 'badge--high' : item.matchScore >= 60 ? 'badge--mid' : 'badge--low'}`}>
-                                        {item.matchScore}% Match
-                                    </span>
-                                    <button
-                                        type='button'
-                                        className='report-delete-btn'
-                                        onClick={(e) => handleDeleteReport(e, item._id)}
-                                        title='Delete roadmap'
-                                        disabled={deletingId === item._id}
-                                    >
-                                        {deletingId === item._id ? (
-                                            <span className='spinner-tiny' />
-                                        ) : (
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <polyline points="3 6 5 6 21 6" />
-                                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                            </svg>
-                                        )}
-                                    </button>
-                                </div>
-
-                                <h3 className='report-title'>{item.title || 'Target Job Position'}</h3>
-                                <p className='report-meta'>
-                                    Created on {new Date(item.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
-                                </p>
-
-                                <div className='report-action'>
-                                    <span>View Playbook</span>
-                                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="9 18 15 12 9 6" />
-                                    </svg>
-                                </div>
+                        {/* Real Workstation Telemetry Block */}
+                        <div className="cockpit-telemetry-block" role="region" aria-label="Candidate Session Telemetry">
+                            <div className="telemetry-cell">
+                                <span className="cell-label">CANDIDATE</span>
+                                <span className="cell-value">{user?.username || user?.email || "Authenticated Candidate"}</span>
                             </div>
-                        ))}
+                            <div className="telemetry-cell">
+                                <span className="cell-label">INFERENCE ENGINE</span>
+                                <span className="cell-value">GOOGLE GEMINI 2.5 FLASH</span>
+                            </div>
+                            <div className="telemetry-cell">
+                                <span className="cell-label">ACTIVE DOSSIERS</span>
+                                <span className="cell-value">{reports ? `${reports.length} ARCHIVED` : "LOADING..."}</span>
+                            </div>
+                            <div className="telemetry-cell">
+                                <span className="cell-label">DATA HANDLING</span>
+                                <span className="cell-value">IN-MEMORY EPHEMERAL</span>
+                            </div>
+                        </div>
                     </div>
-                ) : (
-                    <div className='reports-empty-state'>
-                        <div className='empty-icon'>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                <rect width="18" height="18" x="3" y="3" rx="2" />
-                                <path d="M3 9h18" />
-                                <path d="M9 21V9" />
+                </header>
+
+                {/* ERROR ALERT BANNER */}
+                {error && (
+                    <div className="cockpit-error-alert" role="alert">
+                        <div className="alert-icon">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                <circle cx="12" cy="12" r="10" />
+                                <line x1="12" y1="8" x2="12" y2="12" />
+                                <line x1="12" y1="16" x2="12.01" y2="16" />
                             </svg>
                         </div>
-                        <h3>No Interview Strategies Yet</h3>
-                        <p>Paste a job description above and upload your resume to generate your first tailored interview plan.</p>
+                        <span className="alert-message">{error}</span>
+                        <button
+                            type="button"
+                            className="alert-close-btn"
+                            onClick={() => setError(null)}
+                            aria-label="Dismiss error"
+                        >
+                            &times;
+                        </button>
                     </div>
                 )}
-            </section>
 
-            {/* Page Footer */}
-            <footer className='page-footer'>
-                <p>&copy; {new Date().getFullYear()} CareerAI. All rights reserved.</p>
-                <div className='footer-links'>
-                    <a href='#privacy'>Privacy Policy</a>
-                    <a href='#terms'>Terms of Service</a>
-                    <a href='#help'>Help &amp; Support</a>
-                </div>
-            </footer>
+                {/* 2. AI DOSSIER SYNTHESIZER STUDIO */}
+                <section className="synthesizer-studio" aria-labelledby="synthesizer-heading">
+                    <div className="studio-card">
+                        <div className="studio-card__header">
+                            <div className="studio-card__title">
+                                <span className="mono-idx">01</span>
+                                <h2 id="synthesizer-heading">AI Interview Dossier Synthesizer</h2>
+                            </div>
+                            <div className="studio-card__badges">
+                                <span className="status-pill status-pill--live">
+                                    <span className="pulse-dot" />
+                                    ENGINE READY
+                                </span>
+                                <span className="status-pill">GEMINI 2.5 FLASH</span>
+                            </div>
+                        </div>
+
+                        <div className="studio-card__body">
+                            {/* Left Wing: Target Job Specification */}
+                            <div className="studio-wing studio-wing--left">
+                                <div className="wing-header">
+                                    <div className="wing-title">
+                                        <span className="wing-bullet">A</span>
+                                        <h3>Target Job Specification</h3>
+                                    </div>
+                                    <span className="requirement-tag requirement-tag--required">REQUIRED</span>
+                                </div>
+
+                                <p className="wing-instructions">
+                                    Paste the complete job description, responsibilities, and technical requirements.
+                                </p>
+
+                                <div className="textarea-wrapper">
+                                    <textarea
+                                        id="jobDescription"
+                                        name="jobDescription"
+                                        value={jobDescription}
+                                        onChange={(e) => setJobDescription(e.target.value)}
+                                        className="studio-textarea"
+                                        aria-label="Target Job Specification"
+                                        placeholder="Paste target job specification here...&#10;&#10;e.g. 'Senior Backend Engineer: 5+ years experience with distributed systems, high-concurrency Node.js/Go services, PostgreSQL performance tuning, and Redis caching architectures...'"
+                                        maxLength={5000}
+                                    />
+                                    <div className={`char-status ${charCount > 4500 ? 'char-status--warn' : ''}`}>
+                                        <span className="char-count">{charCount}</span>
+                                        <span className="char-limit">/ 5000 CHARS</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Center Hairline Divider */}
+                            <div className="studio-divider" />
+
+                            {/* Right Wing: Candidate Background & Resume */}
+                            <div className="studio-wing studio-wing--right">
+                                <div className="wing-header">
+                                    <div className="wing-title">
+                                        <span className="wing-bullet">B</span>
+                                        <h3>Candidate Profile &amp; Resume</h3>
+                                    </div>
+                                    <span className="requirement-tag requirement-tag--recommended">RECOMMENDED</span>
+                                </div>
+
+                                <p className="wing-instructions">
+                                    Provide a PDF resume or self-description for tailored competency and gap modeling.
+                                </p>
+
+                                {/* File Upload Area */}
+                                <div className="resume-upload-zone">
+                                    {selectedFile ? (
+                                        <div className="file-attached-card">
+                                            <div className="file-icon-box">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                                                    <polyline points="14 2 14 8 20 8" />
+                                                    <line x1="16" y1="13" x2="8" y2="13" />
+                                                    <line x1="16" y1="17" x2="8" y2="17" />
+                                                </svg>
+                                            </div>
+                                            <div className="file-info-col">
+                                                <span className="file-name-text">{selectedFile.name}</span>
+                                                <span className="file-meta-text">{formatFileSize(selectedFile.size)} • PDF ATTACHED</span>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={handleRemoveFile}
+                                                className="file-detach-btn"
+                                                title="Remove attached resume"
+                                                aria-label="Remove attached resume"
+                                            >
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <line x1="18" y1="6" x2="6" y2="18" />
+                                                    <line x1="6" y1="6" x2="18" y2="18" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <label
+                                            className={`dropzone-surface ${isDragging ? 'dropzone-surface--active' : ''}`}
+                                            htmlFor="resume"
+                                            onDragOver={handleDragOver}
+                                            onDragLeave={handleDragLeave}
+                                            onDrop={handleDrop}
+                                        >
+                                            <div className="dropzone-icon">
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                                    <polyline points="17 8 12 3 7 8" />
+                                                    <line x1="12" y1="3" x2="12" y2="15" />
+                                                </svg>
+                                            </div>
+                                            <span className="dropzone-label">Click to browse or drop resume PDF</span>
+                                            <span className="dropzone-hint">Text-based PDF format (Up to 5MB max)</span>
+                                            <input
+                                                ref={resumeInputRef}
+                                                hidden
+                                                type="file"
+                                                id="resume"
+                                                name="resume"
+                                                accept=".pdf,application/pdf"
+                                                onChange={(e) => {
+                                                    if (e.target.files && e.target.files[0]) {
+                                                        handleFileChange(e.target.files[0]);
+                                                    }
+                                                }}
+                                            />
+                                        </label>
+                                    )}
+                                </div>
+
+                                <div className="or-hairline-separator">
+                                    <span>OR ENTER BRIEF SUMMARY</span>
+                                </div>
+
+                                <div className="self-desc-group">
+                                    <label htmlFor="selfDescription" className="self-desc-label">Quick Self-Description</label>
+                                    <textarea
+                                        value={selfDescription}
+                                        onChange={(e) => setSelfDescription(e.target.value)}
+                                        id="selfDescription"
+                                        name="selfDescription"
+                                        className="studio-textarea studio-textarea--compact"
+                                        placeholder="Outline your core tech stack, years of experience, signature architecture wins..."
+                                    />
+                                </div>
+
+                                <div className="privacy-memo">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                                        <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                                    </svg>
+                                    <span>In-memory PDF parsing with strict magic-byte validation. Resumes are never stored on disk.</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Studio Card Footer */}
+                        <div className="studio-card__footer">
+                            <div className="footer-telemetry">
+                                <span className="telemetry-badge">EST. LATENCY: 10–15s</span>
+                                <span className="telemetry-badge">E2E INFERENCE PIPELINE</span>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={handleGenerateReport}
+                                disabled={isGenerating}
+                                className={`btn btn-primary btn-cockpit-action ${isGenerating ? 'btn-loading' : ''}`}
+                            >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                                </svg>
+                                <span>{isGenerating ? "Synthesizing Dossier..." : "Synthesize Interview Dossier"}</span>
+                            </button>
+                        </div>
+                    </div>
+                </section>
+
+                {/* 3. CAREER INTELLIGENCE TOOL SUITES */}
+                <section className="intelligence-suites-deck" aria-label="Career Intelligence Tools">
+                    <div className="deck-header">
+                        <div className="deck-title-area">
+                            <span className="deck-slug">SUITE / SPECIALIZED WORKSPACES</span>
+                            <h2>Active Intelligence Engines</h2>
+                        </div>
+                        <span className="deck-note">DIRECT ACCESS WORKSTATIONS</span>
+                    </div>
+
+                    <div className="tools-grid">
+                        {INTELLIGENCE_TOOLS.map((tool, idx) => (
+                            <Link
+                                key={idx}
+                                to={tool.path}
+                                className="tool-tile"
+                            >
+                                <div className="tool-tile__top">
+                                    <span className="tool-badge">{tool.badge}</span>
+                                    <span className="tool-arrow">→</span>
+                                </div>
+                                <h3 className="tool-name">{tool.title}</h3>
+                                <p className="tool-desc">{tool.desc}</p>
+                                <div className="tool-tile__bottom">
+                                    <span className="tool-tag">{tool.tag}</span>
+                                    <span className="launch-text">OPEN WORKSPACE</span>
+                                </div>
+                            </Link>
+                        ))}
+                    </div>
+                </section>
+
+                {/* 4. ACTIVE STRATEGY DOSSIERS INVENTORY */}
+                <section className="dossier-inventory-section" aria-label="Saved Strategy Dossiers">
+                    <div className="inventory-header">
+                        <div className="inventory-title-col">
+                            <span className="inventory-slug">ARCHIVE // SAVED PLAYBOOKS</span>
+                            <h2>Active Interview Dossiers</h2>
+                        </div>
+                        <div className="inventory-meta">
+                            <span className="inventory-count-pill">
+                                {reports.length} {reports.length === 1 ? 'DOSSIER' : 'DOSSIERS'} ON RECORD
+                            </span>
+                        </div>
+                    </div>
+
+                    {isFetchingReports ? (
+                        <div className="inventory-skeleton-grid">
+                            <div className="skeleton-dossier-card" />
+                            <div className="skeleton-dossier-card" />
+                            <div className="skeleton-dossier-card" />
+                        </div>
+                    ) : reports.length > 0 ? (
+                        <div className="dossiers-grid">
+                            {reports.map((item) => (
+                                <article
+                                    key={item._id}
+                                    className="dossier-card"
+                                    onClick={() => navigate(`/interview/${item._id}`)}
+                                    tabIndex={0}
+                                    role="button"
+                                    aria-label={`Open interview strategy for ${item.title || 'Target Job Position'}`}
+                                    onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/interview/${item._id}`); }}
+                                >
+                                    <div className="dossier-card__top">
+                                        <span className={`score-badge ${item.matchScore >= 80 ? 'score-badge--high' : item.matchScore >= 60 ? 'score-badge--mid' : 'score-badge--low'}`}>
+                                            {item.matchScore}% MATCH
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="dossier-delete-btn"
+                                            onClick={(e) => handleDeleteReport(e, item._id)}
+                                            title="Delete dossier"
+                                            aria-label="Delete dossier"
+                                            disabled={deletingId === item._id}
+                                        >
+                                            {deletingId === item._id ? (
+                                                <span className="cockpit-spinner-tiny" />
+                                            ) : (
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                                    <polyline points="3 6 5 6 21 6" />
+                                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                                </svg>
+                                            )}
+                                        </button>
+                                    </div>
+
+                                    <h3 className="dossier-card__title">{item.title || 'Target Job Position'}</h3>
+
+                                    <div className="dossier-card__specs">
+                                        <div className="spec-item">
+                                            <span className="spec-label">SYNTHESIZED:</span>
+                                            <span className="spec-val">
+                                                {new Date(item.createdAt).toLocaleDateString(undefined, {
+                                                    year: 'numeric',
+                                                    month: 'short',
+                                                    day: 'numeric'
+                                                })}
+                                            </span>
+                                        </div>
+                                    </div>
+
+                                    <div className="dossier-card__action-row">
+                                        <span className="action-link-text">Open Full Playbook</span>
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <line x1="5" y1="12" x2="19" y2="12" />
+                                            <polyline points="12 5 19 12 12 19" />
+                                        </svg>
+                                    </div>
+                                </article>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="dossier-empty-state">
+                            <div className="empty-symbol">[00]</div>
+                            <h3>No Active Interview Dossiers</h3>
+                            <p>
+                                Paste a target job description in the Synthesizer Studio above to generate your first custom interview preparation playbook, complete with oral voice simulations, behavioral rubrics, and day-by-day roadmap.
+                            </p>
+                        </div>
+                    )}
+                </section>
+
+                {/* AI GENERATION MODAL OVERLAY */}
+                {isGenerating && (
+                    <div className="cockpit-generation-overlay" role="dialog" aria-modal="true" aria-label="Synthesizing interview plan">
+                        <div className="generation-cockpit-modal">
+                            <div className="modal-topline">
+                                <span className="modal-status-pill">INFERENCE RUNNING</span>
+                                <span className="modal-engine-tag">GOOGLE GEMINI 2.5 FLASH</span>
+                            </div>
+
+                            <h2>Synthesizing Interview Strategy Dossier</h2>
+                            <p className="modal-subtext">Constructing role-tailored technical questions, behavioral STAR rubrics, and competency vectors...</p>
+
+                            <div className="generation-steps-list">
+                                {GENERATION_STEPS.map((step, idx) => (
+                                    <div
+                                        key={idx}
+                                        className={`generation-stage-row ${idx === progressStep ? 'generation-stage-row--active' : idx < progressStep ? 'generation-stage-row--complete' : ''}`}
+                                    >
+                                        <div className="stage-marker">
+                                            {idx < progressStep ? (
+                                                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
+                                            ) : (
+                                                <span>0{idx + 1}</span>
+                                            )}
+                                        </div>
+                                        <div className="stage-copy">
+                                            <h4>{step.title}</h4>
+                                            <p>{step.detail}</p>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="modal-progress-bar-container" role="progressbar" aria-valuenow={((progressStep + 1) / GENERATION_STEPS.length) * 100} aria-valuemin={0} aria-valuemax={100}>
+                                <div
+                                    className="modal-progress-bar-fill"
+                                    style={{ width: `${((progressStep + 1) / GENERATION_STEPS.length) * 100}%` }}
+                                />
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+            </div>
         </div>
     );
 };

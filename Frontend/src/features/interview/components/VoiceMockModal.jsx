@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { evaluateMockAnswerApi } from '../services/interview.api';
 import './VoiceMockModal.scss';
 
@@ -148,7 +148,7 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
     }, [activeText, elapsedSeconds]);
 
     // Speech Synthesis for Question Speaking
-    const speakText = (text) => {
+    const speakText = useCallback((text) => {
         if (!soundEnabled || !window.speechSynthesis) return;
 
         window.speechSynthesis.cancel();
@@ -169,7 +169,7 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
         utterance.onerror = () => setIsSpeakingAi(false);
 
         window.speechSynthesis.speak(utterance);
-    };
+    }, [soundEnabled, selectedPersona]);
 
     // Trigger AI speech when new question appears
     useEffect(() => {
@@ -179,19 +179,42 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
             }, 500);
             return () => clearTimeout(timer);
         }
-    }, [currentQuestion, isOpen, soundEnabled]);
+    }, [currentQuestion, isOpen, soundEnabled, currentEvaluation, speakText]);
+
+    const stopListening = useCallback(() => {
+        if (recognitionRef.current) {
+            try {
+                recognitionRef.current.stop();
+            } catch {
+                // Safe ignore if already stopped
+            }
+        }
+        setIsListening(false);
+    }, []);
 
     // Cleanup audio on close
     useEffect(() => {
         if (!isOpen) {
             if (window.speechSynthesis) window.speechSynthesis.cancel();
-            if (recognitionRef.current) {
-                try { recognitionRef.current.stop(); } catch (_) {}
-            }
-            setIsListening(false);
+            stopListening();
             setIsSpeakingAi(false);
         }
-    }, [isOpen]);
+    }, [isOpen, stopListening]);
+
+    // Close on Escape key press
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape' && isOpen) {
+                onClose();
+            }
+        };
+        if (isOpen) {
+            window.addEventListener('keydown', handleKeyDown);
+        }
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen, onClose]);
 
     // Toggle Microphone / Speech Recognition
     const toggleListening = () => {
@@ -261,14 +284,7 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
         }
     };
 
-    const stopListening = () => {
-        if (recognitionRef.current) {
-            try {
-                recognitionRef.current.stop();
-            } catch (_) {}
-        }
-        setIsListening(false);
-    };
+
 
     const handleResetAnswer = () => {
         stopListening();
@@ -284,8 +300,10 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
     // Submit Answer for AI Persona Evaluation
     const handleSubmitAnswer = async () => {
         const finalAnswer = (useManualInput ? manualAnswer : transcript).trim();
-        if (!finalAnswer) return;
+        const cleanQuestion = String(currentQuestion || '').trim();
+        if (!finalAnswer || !cleanQuestion) return;
 
+        const cleanRole = String(report?.title || '').trim();
         stopListening();
         setIsEvaluating(true);
 
@@ -293,10 +311,10 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
             const res = await evaluateMockAnswerApi({
                 interviewReportId: interviewId,
                 persona: selectedPersona,
-                question: currentQuestion,
+                question: cleanQuestion,
                 answer: finalAnswer,
                 history: sessionHistory.map(h => ({ question: h.question, answer: h.answer })),
-                targetRole: report?.title || 'Software Engineer'
+                ...(cleanRole ? { targetRole: cleanRole } : {})
             });
 
             if (res && res.evaluation) {
@@ -369,7 +387,14 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
 
     return (
         <div className="voice-mock-overlay" onClick={onClose}>
-            <div className="voice-mock-modal" onClick={e => e.stopPropagation()}>
+            <div
+                className="voice-mock-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="voice-mock-title"
+                tabIndex={-1}
+                onClick={e => e.stopPropagation()}
+            >
                 
                 {/* ── Studio Header ── */}
                 <div className="voice-mock-header">
@@ -378,7 +403,7 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
                             <span className="live-dot" />
                             <span>AI VOICE SIMULATION STUDIO</span>
                         </div>
-                        <h2 className="studio-title">Interactive Mock Interview</h2>
+                        <h2 id="voice-mock-title" className="studio-title">Interactive Mock Interview</h2>
                     </div>
 
                     <div className="header-actions">

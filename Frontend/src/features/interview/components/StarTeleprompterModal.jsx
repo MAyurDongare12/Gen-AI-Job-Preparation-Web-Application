@@ -11,6 +11,17 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
     const [activeTab, setActiveTab] = useState('type'); // 'type' or 'voice'
 
     const recognitionRef = useRef(null);
+    const modalRef = useRef(null);
+
+    const stopRecognition = () => {
+        if (recognitionRef.current) {
+            try {
+                recognitionRef.current.stop();
+            } catch {
+                // Ignore error if already stopped
+            }
+        }
+    };
 
     // Reset or initialize when modal opens with a question
     useEffect(() => {
@@ -19,15 +30,31 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
             setEvaluation(null);
             setIsListening(false);
             setCopiedXyz(false);
+            if (modalRef.current) {
+                modalRef.current.focus();
+            }
         }
     }, [isOpen, questionItem]);
+
+    // Close on Escape key press
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape' && isOpen) {
+                onClose();
+            }
+        };
+        if (isOpen) {
+            window.addEventListener('keydown', handleKeyDown);
+        }
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isOpen, onClose]);
 
     // Speech recognition setup
     const toggleSpeech = () => {
         if (isListening) {
-            if (recognitionRef.current) {
-                try { recognitionRef.current.stop(); } catch (_) {}
-            }
+            stopRecognition();
             setIsListening(false);
         } else {
             const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -63,25 +90,29 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
 
     // Cleanup audio on close
     useEffect(() => {
-        if (!isOpen && recognitionRef.current) {
-            try { recognitionRef.current.stop(); } catch (_) {}
+        if (!isOpen) {
+            stopRecognition();
             setIsListening(false);
         }
     }, [isOpen]);
 
     const handleAnalyze = async () => {
-        if (!answerText.trim()) return;
-        if (isListening && recognitionRef.current) {
-            try { recognitionRef.current.stop(); } catch (_) {}
+        const cleanAnswer = answerText.trim();
+        const cleanQuestion = String(questionItem?.question || "Tell me about a challenging situation you handled.").trim();
+        if (!cleanAnswer || !cleanQuestion) return;
+
+        const cleanRole = String(targetRole || '').trim();
+        if (isListening) {
+            stopRecognition();
             setIsListening(false);
         }
 
         setIsEvaluating(true);
         try {
             const res = await gradeStarAnswerApi({
-                question: questionItem?.question || "Tell me about a challenging situation you handled.",
-                answer: answerText,
-                targetRole: targetRole || 'Software Engineer'
+                question: cleanQuestion,
+                answer: cleanAnswer,
+                ...(cleanRole ? { targetRole: cleanRole } : {})
             });
 
             if (res && res.evaluation) {
@@ -109,7 +140,15 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
 
     return (
         <div className="star-modal-overlay" onClick={onClose}>
-            <div className="star-modal" onClick={e => e.stopPropagation()}>
+            <div
+                ref={modalRef}
+                className="star-modal"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="star-modal-title"
+                tabIndex={-1}
+                onClick={e => e.stopPropagation()}
+            >
                 
                 {/* ── Modal Header ── */}
                 <div className="star-modal-header">
@@ -118,7 +157,7 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
                             <span className="star-icon">⚡</span>
                             <span>STAR METHOD TELEPROMPTER &amp; ANSWER GRADER</span>
                         </div>
-                        <h2 className="modal-title">Behavioral Mastery Studio</h2>
+                        <h2 id="star-modal-title" className="modal-title">Behavioral Mastery Studio</h2>
                         <p className="modal-subtitle">Situation (15%) &bull; Task (15%) &bull; Action (50%) &bull; Result (20%)</p>
                     </div>
 

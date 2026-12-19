@@ -1,49 +1,70 @@
 import React, { useState } from 'react';
 import { simulateSalaryNegotiationApi } from '../../interview/services/interview.api';
+import { useAuth } from '../../auth/hooks/useAuth';
 import '../style/SalaryWarRoom.scss';
 
-// Quick counter presets
+// Quick counter strategy prompts
 const PRESETS = [
-    "Ask for a $15,000 higher base salary to reflect SF market median.",
-    "Propose trading a lower base salary for 25% higher equity grant.",
-    "Request a $20,000 sign-on bonus to bridge the gap without affecting base band.",
-    "Politely state you have competing final-round interviews to create urgency."
+    "Ask for a $15,000 higher base salary based on local market median.",
+    "Propose trading a lower base salary for higher equity allocation.",
+    "Request a sign-on bonus to bridge the compensation gap without changing base band.",
+    "Politely share timeline constraints from active interview loops."
 ];
 
 export default function SalaryWarRoom() {
-    const [role, setRole] = useState('Senior Full Stack Engineer');
-    const [location, setLocation] = useState('San Francisco, CA / Remote');
-    const [yoe, setYoe] = useState(5);
-    const [base, setBase] = useState(155000);
-    const [bonus, setBonus] = useState(10);
-    const [equity, setEquity] = useState(35000);
-    const [signon, setSignon] = useState(15000);
+    const { user } = useAuth();
+    const [candidateName, setCandidateName] = useState(user?.fullName || '');
+    const [role, setRole] = useState('');
+    const [location, setLocation] = useState('');
+    const [yoe, setYoe] = useState('');
+    const [base, setBase] = useState('');
+    const [bonus, setBonus] = useState('');
+    const [equity, setEquity] = useState('');
+    const [signon, setSignon] = useState('');
 
     const [userCounter, setUserCounter] = useState('');
     const [isSimulating, setIsSimulating] = useState(false);
     const [simulationData, setSimulationData] = useState(null);
+    const [formError, setFormError] = useState(null);
     const [copiedEmail, setCopiedEmail] = useState(false);
     const [chatHistory, setChatHistory] = useState([]);
 
-    const currentTotalComp = Number(base) + (Number(base) * (Number(bonus) / 100)) + Number(equity) + Number(signon);
+    const safeBase = Number(base) || 0;
+    const safeBonus = Number(bonus) || 0;
+    const safeEquity = Number(equity) || 0;
+    const safeSignon = Number(signon) || 0;
+    const currentTotalComp = safeBase + (safeBase * (safeBonus / 100)) + safeEquity + safeSignon;
+
+    const resolvedCandidateName = (candidateName || user?.fullName || '').trim();
+
+    const personalizeDraftText = (text) => {
+        if (!text) return '';
+        return resolvedCandidateName ? text.replace(/\[Your Name\]/gi, resolvedCandidateName) : text;
+    };
 
     const handleRunSimulation = async (customMessage) => {
+        if (!role.trim() || !(Number(base) > 0)) {
+            setFormError('Please enter your Target Role Title and Base Salary before running the simulation.');
+            return;
+        }
+        setFormError(null);
         const messageToSend = customMessage || userCounter || "I would love to explore if we can bridge the gap on base salary and sign-on bonus to reflect current market rates.";
         setIsSimulating(true);
 
         try {
             const res = await simulateSalaryNegotiationApi({
-                role,
-                location,
-                yoe: Number(yoe),
+                role: role.trim(),
+                location: location.trim(),
+                yoe: Number(yoe) || 0,
                 currentOffer: {
-                    base: Number(base),
-                    bonus: Number(bonus),
-                    equity: Number(equity),
-                    signon: Number(signon)
+                    base: safeBase,
+                    bonus: safeBonus,
+                    equity: safeEquity,
+                    signon: safeSignon
                 },
                 userMessage: messageToSend,
-                history: chatHistory
+                history: chatHistory,
+                candidateName: resolvedCandidateName
             });
 
             if (res && res.data) {
@@ -58,7 +79,7 @@ export default function SalaryWarRoom() {
             }
         } catch (err) {
             console.error("Salary simulation error:", err);
-            alert("Could not run salary simulation. Please check your connection.");
+            setFormError(err.response?.data?.message || "Could not run salary simulation. Please check your connection.");
         } finally {
             setIsSimulating(false);
         }
@@ -66,7 +87,9 @@ export default function SalaryWarRoom() {
 
     const handleCopyEmail = () => {
         if (!simulationData?.counterOfferEmailDraft?.body) return;
-        const text = `Subject: ${simulationData.counterOfferEmailDraft.subject}\n\n${simulationData.counterOfferEmailDraft.body}`;
+        const subject = personalizeDraftText(simulationData.counterOfferEmailDraft.subject);
+        const body = personalizeDraftText(simulationData.counterOfferEmailDraft.body);
+        const text = `Subject: ${subject}\n\n${body}`;
         navigator.clipboard.writeText(text);
         setCopiedEmail(true);
         setTimeout(() => setCopiedEmail(false), 2200);
@@ -109,6 +132,16 @@ export default function SalaryWarRoom() {
                         />
                     </div>
 
+                    <div className="form-group">
+                        <label>Your Name for Counter-Offer Draft (Optional)</label>
+                        <input
+                            type="text"
+                            value={candidateName}
+                            onChange={e => setCandidateName(e.target.value)}
+                            placeholder="Leave blank to keep [Your Name] placeholder"
+                        />
+                    </div>
+
                     <div className="form-row">
                         <div className="form-group">
                             <label>Location / Tier</label>
@@ -126,6 +159,7 @@ export default function SalaryWarRoom() {
                                 type="number"
                                 value={yoe}
                                 onChange={e => setYoe(e.target.value)}
+                                placeholder="e.g. 3"
                                 min="0"
                                 max="30"
                             />
@@ -143,6 +177,7 @@ export default function SalaryWarRoom() {
                                 type="number"
                                 value={base}
                                 onChange={e => setBase(e.target.value)}
+                                placeholder="e.g. 140000"
                                 step="5000"
                             />
                         </div>
@@ -153,6 +188,7 @@ export default function SalaryWarRoom() {
                                 type="number"
                                 value={bonus}
                                 onChange={e => setBonus(e.target.value)}
+                                placeholder="0"
                                 step="1"
                             />
                         </div>
@@ -165,6 +201,7 @@ export default function SalaryWarRoom() {
                                 type="number"
                                 value={equity}
                                 onChange={e => setEquity(e.target.value)}
+                                placeholder="0"
                                 step="5000"
                             />
                         </div>
@@ -175,6 +212,7 @@ export default function SalaryWarRoom() {
                                 type="number"
                                 value={signon}
                                 onChange={e => setSignon(e.target.value)}
+                                placeholder="0"
                                 step="2500"
                             />
                         </div>
@@ -185,6 +223,12 @@ export default function SalaryWarRoom() {
                         <span className="tc-label">ANNUALIZED TOTAL COMP (TC)</span>
                         <span className="tc-value">${Math.round(currentTotalComp).toLocaleString()}</span>
                     </div>
+
+                    {formError && (
+                        <div style={{ color: '#f85149', marginBottom: '0.85rem', fontSize: '0.88rem', padding: '0.5rem 0.75rem', borderRadius: '6px', background: 'rgba(248, 81, 73, 0.1)', border: '1px solid rgba(248, 81, 73, 0.3)' }}>
+                            ⚠️ {formError}
+                        </div>
+                    )}
 
                     {/* Pre-Baked Negotiation Levers */}
                     <div className="quick-presets-section">
@@ -334,9 +378,9 @@ export default function SalaryWarRoom() {
 
                                     <div className="email-preview-box">
                                         <div className="email-subject-line">
-                                            <strong>Subject: </strong> {simulationData.counterOfferEmailDraft.subject}
+                                            <strong>Subject: </strong> {personalizeDraftText(simulationData.counterOfferEmailDraft.subject)}
                                         </div>
-                                        <pre className="email-body-text">{simulationData.counterOfferEmailDraft.body}</pre>
+                                        <pre className="email-body-text">{personalizeDraftText(simulationData.counterOfferEmailDraft.body)}</pre>
                                     </div>
                                 </div>
                             )}

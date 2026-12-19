@@ -4,37 +4,30 @@ import '../style/ReferralEngine.scss';
 
 const PRESETS = [
     {
-        name: 'Senior Backend @ Stripe',
+        name: 'Backend Engineer @ Stripe',
         company: 'Stripe',
         role: 'Senior Backend Engineer',
-        background: '5 years building distributed microservices in Go & PostgreSQL. Spearheaded API architecture cutting p99 latency by 42% and processing $15M daily volume.',
-        hook: 'Followed their recent engineering blog post on distributed consensus and zero-downtime ledger migration.'
+        hook: 'Recent Stripe engineering blog post on API reliability and distributed systems.'
     },
     {
-        name: 'Staff Frontend @ Airbnb',
+        name: 'Frontend Engineer @ Airbnb',
         company: 'Airbnb',
         role: 'Staff Frontend Engineer',
-        background: '7 years scaling React, TypeScript, and design systems. Led core performance overhaul reducing First Contentful Paint by 35% across 12M monthly active users.',
-        hook: 'Enthusiastic admirer of Airbnb UI design system and open-source contributions to component architecture.'
+        hook: 'Airbnb design system architecture and frontend performance engineering.'
     },
     {
-        name: 'ML Infrastructure @ OpenAI',
+        name: 'ML Systems @ OpenAI',
         company: 'OpenAI',
         role: 'Machine Learning Systems Engineer',
-        background: '4 years scaling distributed GPU clusters, PyTorch training pipelines, and low-latency LLM inference caching in Kubernetes.',
-        hook: 'Deeply inspired by recent breakthroughs in inference quantization and speculative decoding.'
+        hook: 'Recent technical work on inference optimization and distributed GPU workloads.'
     }
 ];
 
 const ReferralEngine = () => {
-    const [targetCompany, setTargetCompany] = useState('Stripe');
-    const [targetRole, setTargetRole] = useState('Senior Backend Engineer');
-    const [candidateBackground, setCandidateBackground] = useState(
-        '5 years building distributed microservices in Go & PostgreSQL. Spearheaded API architecture cutting p99 latency by 42%.'
-    );
-    const [hookDetails, setHookDetails] = useState(
-        'Followed their recent engineering blog post on distributed consensus.'
-    );
+    const [targetCompany, setTargetCompany] = useState('');
+    const [targetRole, setTargetRole] = useState('');
+    const [candidateBackground, setCandidateBackground] = useState('');
+    const [hookDetails, setHookDetails] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [campaignData, setCampaignData] = useState(null);
@@ -43,14 +36,15 @@ const ReferralEngine = () => {
     const handleApplyPreset = (p) => {
         setTargetCompany(p.company);
         setTargetRole(p.role);
-        setCandidateBackground(p.background);
         setHookDetails(p.hook);
     };
 
     const handleGenerateCampaign = async (e) => {
         if (e) e.preventDefault();
-        if (!targetCompany.trim() || !targetRole.trim()) {
-            setError('Please provide at least a Target Company and Target Role.');
+        const cleanCompany = targetCompany.trim();
+        const cleanRole = targetRole.trim();
+        if (!cleanCompany || !cleanRole) {
+            setError('Please provide both a Target Company and Target Role.');
             return;
         }
 
@@ -59,11 +53,11 @@ const ReferralEngine = () => {
 
         try {
             const res = await generateReferralOutreachApi({
-                candidateBackground,
-                targetCompany,
-                targetRole,
+                candidateBackground: candidateBackground.trim(),
+                targetCompany: cleanCompany,
+                targetRole: cleanRole,
                 recipientType: 'all',
-                hookDetails
+                hookDetails: hookDetails.trim()
             });
             if (res && res.data) {
                 setCampaignData(res.data);
@@ -96,7 +90,7 @@ const ReferralEngine = () => {
 
             {/* Quick Presets */}
             <div className="preset-pills-container">
-                <span className="preset-label">Quick Load Roles & Profiles:</span>
+                <span className="preset-label">Sample Target Roles (Demo):</span>
                 <div className="preset-pills">
                     {PRESETS.map((p, idx) => (
                         <button
@@ -203,9 +197,9 @@ const ReferralEngine = () => {
                         </div>
                         <div className="cadence-metric">
                             <div className="metric-rate">
-                                {campaignData.strategyOverview?.responseRateProjection || '70%'}
+                                {campaignData.strategyOverview?.responseRateProjection || 'Personalized'}
                             </div>
-                            <div className="metric-label">Projected Response Rate</div>
+                            <div className="metric-label">Outreach Grounding</div>
                         </div>
                     </div>
 
@@ -233,7 +227,7 @@ const ReferralEngine = () => {
                                     <div className="message-body-box">
                                         <div className="body-top">
                                             <span style={{ fontSize: '0.75rem', color: '#8b949e', fontWeight: 600 }}>Message Body</span>
-                                            <span className="word-pill">{tier.wordCount || 80} words</span>
+                                            <span className="word-pill">{tier.wordCount ?? (tier.messageBody ? tier.messageBody.trim().split(/\s+/).filter(Boolean).length : 0)} words</span>
                                         </div>
                                         <p className="body-text">{tier.messageBody}</p>
                                     </div>

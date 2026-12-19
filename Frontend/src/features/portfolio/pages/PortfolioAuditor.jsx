@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { auditPortfolioApi } from '../../interview/services/interview.api';
+import { resolvePortfolioDisplayState, validatePortfolioForm } from '../utils/portfolioDisplayState';
 import '../style/PortfolioAuditor.scss';
 
 const PRESETS = [
     {
-        name: 'Distributed Rate Limiter',
+        name: 'Distributed Rate Limiter (Demo)',
         role: 'Staff Distributed Systems Engineer',
-        repoUrl: 'https://github.com/alex-chen/distributed-rate-limiter',
-        desc: 'High-throughput distributed token-bucket and sliding window rate limiter designed in Node.js and Redis, capable of handling 50k req/sec across geographically distributed clusters.',
+        repoUrl: '',
+        desc: 'Reference sliding-window token-bucket rate limiter pattern in Node.js and Redis.',
         codeSnippet: `const redis = require('ioredis');
 
 // Sliding Window Log Rate Limiter
@@ -28,10 +29,10 @@ async function checkSlidingWindow(userId, limit, windowSec) {
 }`
     },
     {
-        name: 'E-Commerce Checkout & Outbox',
+        name: 'Transactional Outbox Pattern (Demo)',
         role: 'Senior Backend Engineer',
-        repoUrl: 'https://github.com/jordan-dev/payment-outbox-service',
-        desc: 'Event-driven microservice using PostgreSQL and Kafka with the Transactional Outbox pattern to guarantee at-least-once message delivery during payment processing.',
+        repoUrl: '',
+        desc: 'Reference event-driven outbox pattern using PostgreSQL ACID transactions to guarantee message delivery.',
         codeSnippet: `async function processCheckout(orderId, amount, client) {
     await client.query('BEGIN');
     try {
@@ -53,10 +54,10 @@ async function checkSlidingWindow(userId, limit, windowSec) {
 }`
     },
     {
-        name: 'Real-Time Collaborative Canvas',
+        name: 'CRDT Collaborative Sync (Demo)',
         role: 'Senior Frontend & Systems Architect',
-        repoUrl: 'https://github.com/sarah-ux/collaborative-canvas',
-        desc: 'Real-time multi-user drawing and whiteboard canvas leveraging CRDTs (Yjs) over WebSockets with optimistic client-side updates and canvas rendering optimizations.',
+        repoUrl: '',
+        desc: 'Reference real-time collaborative state sync pattern using CRDTs (Yjs) and batched canvas updates.',
         codeSnippet: `import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 
@@ -75,7 +76,7 @@ yShapes.observe(event => {
 
 const PortfolioAuditor = () => {
     const [repoUrl, setRepoUrl] = useState('');
-    const [targetRole, setTargetRole] = useState('Senior Full Stack Engineer');
+    const [targetRole, setTargetRole] = useState('');
     const [projectDescription, setProjectDescription] = useState('');
     const [codeSnippet, setCodeSnippet] = useState('');
     const [loading, setLoading] = useState(false);
@@ -92,26 +93,42 @@ const PortfolioAuditor = () => {
 
     const handleSubmitAudit = async (e) => {
         if (e) e.preventDefault();
-        if (!projectDescription.trim() && !codeSnippet.trim() && !repoUrl.trim()) {
-            setError('Please provide at least a project description, code snippet, or repository URL.');
+        const validation = validatePortfolioForm({
+            repoUrl,
+            codeSnippet,
+            projectDescription,
+            targetRole
+        });
+        if (!validation.valid) {
+            setError(validation.error);
+            setAuditData(null);
             return;
         }
 
         setError(null);
+        setAuditData(null);
         setLoading(true);
 
         try {
             const res = await auditPortfolioApi({
-                repoUrl,
-                codeSnippet,
-                projectDescription,
-                targetRole
+                repoUrl: validation.cleanRepoUrl,
+                codeSnippet: validation.cleanCodeSnippet,
+                projectDescription: validation.cleanProjectDescription,
+                targetRole: validation.cleanRole
             });
             if (res && res.data) {
-                setAuditData(res.data);
+                if (res.data.auditStatus === 'ai_unavailable' || res.data.auditStatus === 'insufficient_data') {
+                    setError(res.data.message || 'Portfolio evaluation is currently unavailable.');
+                    setAuditData(null);
+                } else {
+                    setAuditData(res.data);
+                }
+            } else {
+                setError('Unexpected response from portfolio auditor. Please try again.');
             }
         } catch (err) {
             console.error('Audit failed:', err);
+            setAuditData(null);
             setError(err.response?.data?.message || 'Failed to analyze portfolio. Please try again.');
         } finally {
             setLoading(false);
@@ -125,10 +142,17 @@ const PortfolioAuditor = () => {
     };
 
     const getScoreColor = (score) => {
+        if (typeof score !== 'number' || !Number.isFinite(score)) return '#64748b';
         if (score >= 85) return '#56d364';
         if (score >= 70) return '#e3b341';
         return '#f85149';
     };
+
+    const portfolioDisplay = resolvePortfolioDisplayState({
+        isLoading: loading,
+        error,
+        auditData
+    });
 
     return (
         <div className="portfolio-auditor-page">
@@ -144,7 +168,7 @@ const PortfolioAuditor = () => {
 
             {/* Quick Presets */}
             <div className="preset-pills-container">
-                <span className="preset-label">Quick Load Sample Architectures:</span>
+                <span className="preset-label">Reference Architecture Templates (Demo Code Only):</span>
                 <div className="preset-pills">
                     {PRESETS.map((p, idx) => (
                         <button
@@ -241,49 +265,59 @@ const PortfolioAuditor = () => {
             </div>
 
             {/* Audit Results */}
-            {auditData && (
+            {auditData && (portfolioDisplay.state === 'evaluated' || portfolioDisplay.state === 'missing_score') && (
                 <div className="audit-results-container">
                     {/* Hero Verdict Card */}
                     <div className="verdict-hero-card">
                         <div className="score-circle-wrapper">
                             <div
                                 className="score-circle"
-                                style={{ borderColor: getScoreColor(auditData.repoSummary?.overallScore || 75) }}
+                                style={{ borderColor: getScoreColor(portfolioDisplay.numericScore) }}
                             >
-                                <span className="score-num">{auditData.repoSummary?.overallScore || 80}</span>
+                                <span className="score-num">{portfolioDisplay.scoreText}</span>
                                 <span className="score-max">/ 100</span>
                             </div>
                         </div>
                         <div className="verdict-details">
                             <div className="verdict-badges">
-                                <span className="badge-role">{auditData.repoSummary?.projectType || 'Distributed Application'}</span>
-                                <span className="badge-seniority">Evaluated Level: {auditData.repoSummary?.seniorityImpression || 'Senior'}</span>
+                                {auditData.repoSummary?.projectType && (
+                                    <span className="badge-role">{auditData.repoSummary.projectType}</span>
+                                )}
+                                {auditData.repoSummary?.seniorityImpression && (
+                                    <span className="badge-seniority">Evaluated Level: {auditData.repoSummary.seniorityImpression}</span>
+                                )}
+                                {!portfolioDisplay.hasNumericScore && (
+                                    <span className="badge-seniority">{portfolioDisplay.statusLabel}</span>
+                                )}
                             </div>
                             <h2>Staff Engineer Verdict</h2>
-                            <p className="verdict-text">{auditData.repoSummary?.summaryVerdict}</p>
+                            <p className="verdict-text">{auditData.repoSummary?.summaryVerdict || 'No qualitative summary returned.'}</p>
                         </div>
                     </div>
 
                     {/* Production Readiness Metrics */}
                     {auditData.staffEngineerAudit?.productionReadiness && (
                         <div className="metrics-bar-grid">
-                            {Object.entries(auditData.staffEngineerAudit.productionReadiness).map(([key, val]) => (
-                                <div className="metric-bar-card" key={key}>
-                                    <div className="metric-info">
-                                        <span style={{ textTransform: 'capitalize' }}>{key}</span>
-                                        <span>{val}%</span>
+                            {Object.entries(auditData.staffEngineerAudit.productionReadiness).map(([key, val]) => {
+                                const hasMetric = typeof val === 'number' && Number.isFinite(val);
+                                return (
+                                    <div className="metric-bar-card" key={key}>
+                                        <div className="metric-info">
+                                            <span style={{ textTransform: 'capitalize' }}>{key}</span>
+                                            <span>{hasMetric ? `${val}%` : '--'}</span>
+                                        </div>
+                                        <div className="progress-track">
+                                            <div
+                                                className="progress-fill"
+                                                style={{
+                                                    width: `${hasMetric ? val : 0}%`,
+                                                    backgroundColor: getScoreColor(hasMetric ? val : null)
+                                                }}
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="progress-track">
-                                        <div
-                                            className="progress-fill"
-                                            style={{
-                                                width: `${val}%`,
-                                                backgroundColor: getScoreColor(val)
-                                            }}
-                                        />
-                                    </div>
-                                </div>
-                            ))}
+                                );
+                            })}
                         </div>
                     )}
 
