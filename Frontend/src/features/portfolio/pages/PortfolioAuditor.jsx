@@ -188,10 +188,12 @@ const PortfolioAuditor = () => {
                 <form onSubmit={handleSubmitAudit}>
                     <div className="form-row">
                         <div className="form-group">
-                            <label>
+                            <label htmlFor="portfolio-repo-url">
                                 GitHub / Project URL <span className="optional-tag">(optional)</span>
                             </label>
                             <input
+                                id="portfolio-repo-url"
+                                name="repoUrl"
                                 type="url"
                                 placeholder="https://github.com/username/project"
                                 value={repoUrl}
@@ -199,10 +201,12 @@ const PortfolioAuditor = () => {
                             />
                         </div>
                         <div className="form-group">
-                            <label>
+                            <label htmlFor="portfolio-target-role">
                                 Target Role <span className="required">*</span>
                             </label>
                             <input
+                                id="portfolio-target-role"
+                                name="targetRole"
                                 type="text"
                                 placeholder="e.g. Senior Full Stack Engineer, Staff Backend Architect"
                                 value={targetRole}
@@ -213,10 +217,12 @@ const PortfolioAuditor = () => {
                     </div>
 
                     <div className="form-group">
-                        <label>
+                        <label htmlFor="portfolio-overview">
                             System Architecture & Design Overview
                         </label>
                         <textarea
+                            id="portfolio-overview"
+                            name="projectDescription"
                             rows={3}
                             placeholder="Explain the problem your project solves, data flow, distributed components, database choices, and key technical decisions..."
                             value={projectDescription}
@@ -225,10 +231,12 @@ const PortfolioAuditor = () => {
                     </div>
 
                     <div className="form-group">
-                        <label>
+                        <label htmlFor="portfolio-code-snippet">
                             Core Code Snippet / Module <span className="optional-tag">(paste key business logic, query, or middleware)</span>
                         </label>
                         <textarea
+                            id="portfolio-code-snippet"
+                            name="codeSnippet"
                             className="code-snippet-input"
                             rows={6}
                             placeholder="// Paste your critical algorithm, database query, or state handler here..."

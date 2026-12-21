@@ -478,11 +478,22 @@ async function salaryNegotiationController(req, res) {
             }
         }
 
-        const parsedYoe = Number(yoe);
+        const hasYoe = yoe !== undefined && yoe !== null && String(yoe).trim() !== '';
+        let normalizedYoe = null;
+        if (hasYoe) {
+            const parsedYoe = Number(String(yoe).trim());
+            if (!Number.isFinite(parsedYoe) || parsedYoe < 0) {
+                return res.status(400).json({
+                    message: "Years of experience must be 0 or greater when provided."
+                });
+            }
+            normalizedYoe = parsedYoe;
+        }
+
         const result = await simulateSalaryNegotiation({
             role: String(role).trim(),
             location: location ? String(location).trim() : '',
-            yoe: Number.isFinite(parsedYoe) && parsedYoe >= 0 ? parsedYoe : 0,
+            yoe: normalizedYoe,
             currentOffer: currentOffer || {},
             userMessage: userMessage || '',
             history: Array.isArray(history) ? history : [],

@@ -186,7 +186,7 @@ const Home = () => {
             <div className="cockpit-container">
 
                 {/* 1. WORKSTATION MASTHEAD & TELEMETRY STRIP */}
-                <header className="cockpit-masthead" role="banner">
+                <div className="cockpit-masthead">
                     <div className="cockpit-masthead__slug">
                         <span className="slug-tag">WORKSPACE</span>
                         <span className="slug-sep">/</span>
@@ -225,7 +225,7 @@ const Home = () => {
                             </div>
                         </div>
                     </div>
-                </header>
+                </div>
 
                 {/* ERROR ALERT BANNER */}
                 {error && (

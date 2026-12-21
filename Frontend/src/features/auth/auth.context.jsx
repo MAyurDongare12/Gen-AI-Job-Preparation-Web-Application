@@ -7,46 +7,105 @@ import {
     handlePersistedPageShow,
     hasPendingLogout,
     initializeAuthSession,
-    USER_STORAGE_KEY
+    readStoredUserSafe
 } from "./utils/pendingLogout";
 
 export const AuthProvider = ({ children }) => {
-    const [user, setUser] = useState(() => {
+    const [user, setUserState] = useState(() => {
         if (hasPendingLogout()) {
             return null;
         }
-        try {
-            const storedUser = localStorage.getItem(USER_STORAGE_KEY);
-            if (storedUser && storedUser !== "undefined") {
-                return JSON.parse(storedUser);
-            }
-        } catch {
-            // ignore JSON parse error
-        }
-        return null;
+        return readStoredUserSafe();
     });
 
     const [loading, setLoading] = useState(true);
+    const [needsProtectedVerification, setNeedsProtectedVerification] = useState(false);
+    const [verifyingProtected, setVerifyingProtected] = useState(false);
+
     const authEpochRef = useRef(0);
     const latestUserRef = useRef(user);
+    const isMountedRef = useRef(true);
+    const protectedVerifyPromiseRef = useRef(null);
 
     useEffect(() => {
         latestUserRef.current = user;
     }, [user]);
 
+    const applySessionUser = useCallback((nextUser) => {
+        setUserState(nextUser);
+        setNeedsProtectedVerification(false);
+    }, []);
+
     const invalidateAuthEpoch = useCallback(() => {
         authEpochRef.current += 1;
+        protectedVerifyPromiseRef.current = null;
         return authEpochRef.current;
     }, []);
 
+    const ensureProtectedSession = useCallback(async () => {
+        if (hasPendingLogout()) {
+            setNeedsProtectedVerification(false);
+            return null;
+        }
+
+        if (latestUserRef.current) {
+            setNeedsProtectedVerification(false);
+            return latestUserRef.current;
+        }
+
+        if (protectedVerifyPromiseRef.current) {
+            return protectedVerifyPromiseRef.current;
+        }
+
+        const verifyEpoch = authEpochRef.current;
+        setVerifyingProtected(true);
+
+        const verifyPromise = (async () => {
+            try {
+                const { user: verifiedUser, pendingSync } = await initializeAuthSession({
+                    getMeFn: getMe,
+                    logoutFn: logout,
+                    onlyWithSessionHint: false
+                });
+
+                if (pendingSync && !pendingSync.synced && pendingSync.error) {
+                    console.warn(
+                        'Deferred server-side logout synchronization failed (network still unreachable):',
+                        pendingSync.error.message
+                    );
+                }
+
+                if (isMountedRef.current && authEpochRef.current === verifyEpoch) {
+                    setUserState(verifiedUser);
+                    setNeedsProtectedVerification(false);
+                    return verifiedUser;
+                }
+
+                return null;
+            } finally {
+                if (protectedVerifyPromiseRef.current === verifyPromise) {
+                    protectedVerifyPromiseRef.current = null;
+                }
+                if (isMountedRef.current) {
+                    setNeedsProtectedVerification(false);
+                    setVerifyingProtected(false);
+                }
+            }
+        })();
+
+        protectedVerifyPromiseRef.current = verifyPromise;
+        return verifyPromise;
+    }, []);
+
     useEffect(() => {
-        let isMounted = true;
+        isMountedRef.current = true;
         const startEpoch = authEpochRef.current;
 
         const initializeAuth = async () => {
-            const { user: verifiedUser, pendingSync } = await initializeAuthSession({
+            const { user: verifiedUser, pendingSync, skippedProbe } = await initializeAuthSession({
                 getMeFn: getMe,
-                logoutFn: logout
+                logoutFn: logout,
+                onlyWithSessionHint: true
             });
 
             if (pendingSync && !pendingSync.synced && pendingSync.error) {
@@ -56,26 +115,29 @@ export const AuthProvider = ({ children }) => {
                 );
             }
 
-            if (isMounted && authEpochRef.current === startEpoch) {
-                setUser(verifiedUser);
+            if (isMountedRef.current && authEpochRef.current === startEpoch) {
+                setUserState(verifiedUser);
+                setNeedsProtectedVerification(Boolean(skippedProbe && !hasPendingLogout()));
                 setLoading(false);
             }
         };
 
         const handleRemoteSessionRefresh = async () => {
             const refreshEpoch = authEpochRef.current;
-            const { user: verifiedUser } = await initializeAuthSession({
+            const { user: verifiedUser, skippedProbe } = await initializeAuthSession({
                 getMeFn: getMe,
-                logoutFn: logout
+                logoutFn: logout,
+                onlyWithSessionHint: true
             });
-            if (isMounted && authEpochRef.current === refreshEpoch) {
-                setUser(verifiedUser);
+            if (isMountedRef.current && authEpochRef.current === refreshEpoch) {
+                setUserState(verifiedUser);
+                setNeedsProtectedVerification(Boolean(skippedProbe && !hasPendingLogout()));
             }
         };
 
         const handleStorage = (event) => {
             handleCrossTabStorageEvent(event, {
-                setUser,
+                setUser: applySessionUser,
                 onAuthReset: dispatchAuthResetEvent,
                 onAuthInvalidate: invalidateAuthEpoch,
                 onRemoteSessionRefresh: handleRemoteSessionRefresh
@@ -86,9 +148,13 @@ export const AuthProvider = ({ children }) => {
             if (!event?.persisted) return;
             handlePersistedPageShow(event, {
                 currentUser: latestUserRef.current,
-                isAuthEpochCurrent: (epoch) => isMounted && authEpochRef.current === epoch,
+                isAuthEpochCurrent: (epoch) => isMountedRef.current && authEpochRef.current === epoch,
                 invalidateAuthEpoch,
-                setUser: (nextUser) => { if (isMounted) setUser(nextUser); },
+                setUser: (nextUser) => {
+                    if (isMountedRef.current) {
+                        applySessionUser(nextUser);
+                    }
+                },
                 onAuthReset: dispatchAuthResetEvent,
                 getMeFn: getMe,
                 logoutFn: logout
@@ -100,14 +166,25 @@ export const AuthProvider = ({ children }) => {
         initializeAuth();
 
         return () => {
-            isMounted = false;
+            isMountedRef.current = false;
             window.removeEventListener('storage', handleStorage);
             window.removeEventListener('pageshow', handlePageShow);
         };
-    }, [invalidateAuthEpoch]);
+    }, [applySessionUser, invalidateAuthEpoch]);
 
     return (
-        <AuthContext.Provider value={{ user, setUser, loading, setLoading, invalidateAuthEpoch }}>
+        <AuthContext.Provider
+            value={{
+                user,
+                setUser: applySessionUser,
+                loading,
+                setLoading,
+                invalidateAuthEpoch,
+                needsProtectedVerification,
+                verifyingProtected,
+                ensureProtectedSession
+            }}
+        >
             {children}
         </AuthContext.Provider>
     );

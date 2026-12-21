@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { simulateSalaryNegotiationApi } from '../../interview/services/interview.api';
 import { useAuth } from '../../auth/hooks/useAuth';
+import { buildSalaryNegotiationPayload } from '../utils/salaryPayload';
 import '../style/SalaryWarRoom.scss';
 
 // Quick counter strategy prompts
@@ -43,36 +44,35 @@ export default function SalaryWarRoom() {
     };
 
     const handleRunSimulation = async (customMessage) => {
-        if (!role.trim() || !(Number(base) > 0)) {
-            setFormError('Please enter your Target Role Title and Base Salary before running the simulation.');
+        const built = buildSalaryNegotiationPayload({
+            role,
+            location,
+            yoe,
+            base,
+            bonus,
+            equity,
+            signon,
+            userMessage: customMessage || userCounter,
+            history: chatHistory,
+            candidateName: resolvedCandidateName
+        });
+
+        if (!built.valid) {
+            setFormError(built.error);
             return;
         }
         setFormError(null);
-        const messageToSend = customMessage || userCounter || "I would love to explore if we can bridge the gap on base salary and sign-on bonus to reflect current market rates.";
         setIsSimulating(true);
 
         try {
-            const res = await simulateSalaryNegotiationApi({
-                role: role.trim(),
-                location: location.trim(),
-                yoe: Number(yoe) || 0,
-                currentOffer: {
-                    base: safeBase,
-                    bonus: safeBonus,
-                    equity: safeEquity,
-                    signon: safeSignon
-                },
-                userMessage: messageToSend,
-                history: chatHistory,
-                candidateName: resolvedCandidateName
-            });
+            const res = await simulateSalaryNegotiationApi(built.payload);
 
             if (res && res.data) {
                 setSimulationData(res.data);
                 setChatHistory(prev => [
                     ...prev,
                     {
-                        candidate: messageToSend,
+                        candidate: built.payload.userMessage,
                         recruiter: res.data.recruiterResponse
                     }
                 ]);
@@ -123,8 +123,10 @@ export default function SalaryWarRoom() {
                     </h3>
 
                     <div className="form-group">
-                        <label>Target Role Title</label>
+                        <label htmlFor="salary-role">Target Role Title</label>
                         <input
+                            id="salary-role"
+                            name="role"
                             type="text"
                             value={role}
                             onChange={e => setRole(e.target.value)}
@@ -133,8 +135,10 @@ export default function SalaryWarRoom() {
                     </div>
 
                     <div className="form-group">
-                        <label>Your Name for Counter-Offer Draft (Optional)</label>
+                        <label htmlFor="salary-candidate-name">Your Name for Counter-Offer Draft (Optional)</label>
                         <input
+                            id="salary-candidate-name"
+                            name="candidateName"
                             type="text"
                             value={candidateName}
                             onChange={e => setCandidateName(e.target.value)}
@@ -144,8 +148,10 @@ export default function SalaryWarRoom() {
 
                     <div className="form-row">
                         <div className="form-group">
-                            <label>Location / Tier</label>
+                            <label htmlFor="salary-location">Location / Tier</label>
                             <input
+                                id="salary-location"
+                                name="location"
                                 type="text"
                                 value={location}
                                 onChange={e => setLocation(e.target.value)}
@@ -154,8 +160,10 @@ export default function SalaryWarRoom() {
                         </div>
 
                         <div className="form-group">
-                            <label>Years of Exp (YOE)</label>
+                            <label htmlFor="salary-yoe">Years of Exp (YOE)</label>
                             <input
+                                id="salary-yoe"
+                                name="yoe"
                                 type="number"
                                 value={yoe}
                                 onChange={e => setYoe(e.target.value)}
@@ -172,8 +180,10 @@ export default function SalaryWarRoom() {
 
                     <div className="form-row">
                         <div className="form-group">
-                            <label>Base Salary ($/yr)</label>
+                            <label htmlFor="salary-base">Base Salary ($/yr)</label>
                             <input
+                                id="salary-base"
+                                name="base"
                                 type="number"
                                 value={base}
                                 onChange={e => setBase(e.target.value)}
@@ -183,8 +193,10 @@ export default function SalaryWarRoom() {
                         </div>
 
                         <div className="form-group">
-                            <label>Annual Bonus (%)</label>
+                            <label htmlFor="salary-bonus">Annual Bonus (%)</label>
                             <input
+                                id="salary-bonus"
+                                name="bonus"
                                 type="number"
                                 value={bonus}
                                 onChange={e => setBonus(e.target.value)}
@@ -196,8 +208,10 @@ export default function SalaryWarRoom() {
 
                     <div className="form-row">
                         <div className="form-group">
-                            <label>Equity / RSUs ($/yr)</label>
+                            <label htmlFor="salary-equity">Equity / RSUs ($/yr)</label>
                             <input
+                                id="salary-equity"
+                                name="equity"
                                 type="number"
                                 value={equity}
                                 onChange={e => setEquity(e.target.value)}
@@ -207,8 +221,10 @@ export default function SalaryWarRoom() {
                         </div>
 
                         <div className="form-group">
-                            <label>Sign-on Bonus ($)</label>
+                            <label htmlFor="salary-signon">Sign-on Bonus ($)</label>
                             <input
+                                id="salary-signon"
+                                name="signon"
                                 type="number"
                                 value={signon}
                                 onChange={e => setSignon(e.target.value)}
@@ -251,8 +267,10 @@ export default function SalaryWarRoom() {
                     </div>
 
                     <div className="custom-counter-input">
-                        <label>Or type your custom counter pitch to the recruiter:</label>
+                        <label htmlFor="salary-counter-pitch">Or type your custom counter pitch to the recruiter:</label>
                         <textarea
+                            id="salary-counter-pitch"
+                            name="userCounter"
                             rows="3"
                             value={userCounter}
                             onChange={e => setUserCounter(e.target.value)}

@@ -78,8 +78,10 @@ export default function CompanyIntelligence() {
                     }}
                 >
                     <div className="input-group company-input-wrap">
-                        <label>Target Company</label>
+                        <label htmlFor="company-intel-company">Target Company</label>
                         <input
+                            id="company-intel-company"
+                            name="companyName"
                             type="text"
                             value={companyInput}
                             onChange={e => {
@@ -91,8 +93,10 @@ export default function CompanyIntelligence() {
                     </div>
 
                     <div className="input-group role-input-wrap">
-                        <label>Target Engineering Role</label>
+                        <label htmlFor="company-intel-role">Target Engineering Role</label>
                         <input
+                            id="company-intel-role"
+                            name="role"
                             type="text"
                             value={roleInput}
                             onChange={e => {

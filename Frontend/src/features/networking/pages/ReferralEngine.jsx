@@ -110,10 +110,12 @@ const ReferralEngine = () => {
                 <form onSubmit={handleGenerateCampaign}>
                     <div className="form-row">
                         <div className="form-group">
-                            <label>
+                            <label htmlFor="referral-target-company">
                                 Target Company <span className="required">*</span>
                             </label>
                             <input
+                                id="referral-target-company"
+                                name="targetCompany"
                                 type="text"
                                 placeholder="e.g. Stripe, Airbnb, Datadog"
                                 value={targetCompany}
@@ -122,10 +124,12 @@ const ReferralEngine = () => {
                             />
                         </div>
                         <div className="form-group">
-                            <label>
+                            <label htmlFor="referral-target-role">
                                 Target Role <span className="required">*</span>
                             </label>
                             <input
+                                id="referral-target-role"
+                                name="targetRole"
                                 type="text"
                                 placeholder="e.g. Senior Backend Engineer, Staff ML Engineer"
                                 value={targetRole}
@@ -136,10 +140,12 @@ const ReferralEngine = () => {
                     </div>
 
                     <div className="form-group">
-                        <label>
+                        <label htmlFor="referral-background">
                             Your Core Value Proposition & Metrics <span className="optional-tag">(skills, quantifiable wins, years of experience)</span>
                         </label>
                         <textarea
+                            id="referral-background"
+                            name="candidateBackground"
                             rows={3}
                             placeholder="e.g. 4 years scaling distributed systems in Go/PostgreSQL. Reduced p99 query latency by 45% and mentored 3 junior engineers..."
                             value={candidateBackground}
@@ -148,10 +154,12 @@ const ReferralEngine = () => {
                     </div>
 
                     <div className="form-group">
-                        <label>
+                        <label htmlFor="referral-hook">
                             Connection Hook / Common Ground <span className="optional-tag">(blog post, shared tech stack, alumni, open source)</span>
                         </label>
                         <input
+                            id="referral-hook"
+                            name="hookDetails"
                             type="text"
                             placeholder="e.g. Followed their talk on Kafka stream processing, fellow Purdue alumni, shared contributor to Fastify"
                             value={hookDetails}

@@ -62,6 +62,11 @@
   --border-medium: var(--color-border);
   --border-strong: var(--color-border-strong);
   --border-active: var(--color-orange);
+  --border-default: var(--color-border);
+  --success: var(--color-success);
+  --warning: var(--color-warning);
+  --danger: var(--color-error);
+  --intelligence: var(--color-info);
 
   /* ── Interactive Focus & Disabled States ── */
   --color-focus-ring: #E85D36;
@@ -74,12 +79,29 @@
   --radius-md: 4px;
   --radius-lg: 4px;
   --radius-xl: 6px;
+  --radius-2xl: 8px;
   --radius-full: 9999px;
+
+  /* ── Layout, Type Scale & Spacing Aliases ── */
+  --container-max: 1200px;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.875rem;
+  --text-4xl: 2.25rem;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
 
   /* ── Spacing Scale (4px Base Architecture) ── */
   --space-1: 4px;
+  --space-1-5: 6px;
   --space-2: 8px;
+  --space-2-5: 10px;
   --space-3: 12px;
+  --space-3-5: 14px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
@@ -93,6 +115,7 @@
   --shadow-md: 2px 2px 0px var(--color-border);
   --shadow-lg: 3px 3px 0px var(--color-ink);
   --shadow-elevated: 0 4px 16px rgba(23, 23, 23, 0.08);
+  --shadow-xl: 0 12px 32px rgba(23, 23, 23, 0.14);
 
   /* ── Motion & Easing ── */
   --ease-out-fast: cubic-bezier(0.16, 1, 0.3, 1);
@@ -172,6 +195,11 @@
   --border-medium: var(--color-border);
   --border-strong: var(--color-border-strong);
   --border-active: var(--color-orange);
+  --border-default: var(--color-border);
+  --success: var(--color-success);
+  --warning: var(--color-warning);
+  --danger: var(--color-error);
+  --intelligence: var(--color-info);
 
   /* ── Interactive Focus & Disabled States ── */
   --color-focus-ring: #E85D36;
@@ -183,4 +211,5 @@
   --shadow-md: 2px 2px 0px #000000;
   --shadow-lg: 3px 3px 0px #000000;
   --shadow-elevated: 0 6px 20px rgba(0, 0, 0, 0.5);
+  --shadow-xl: 0 16px 40px rgba(0, 0, 0, 0.6);
 }

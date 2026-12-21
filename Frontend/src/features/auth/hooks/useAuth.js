@@ -12,7 +12,16 @@ export const useAuth = () => {
     if (!context) {
         throw new Error("useAuth must be used within an AuthProvider");
     }
-    const { user, setUser, loading, setLoading, invalidateAuthEpoch } = context;
+    const {
+        user,
+        setUser,
+        loading,
+        setLoading,
+        invalidateAuthEpoch,
+        needsProtectedVerification = false,
+        verifyingProtected = false,
+        ensureProtectedSession
+    } = context;
 
     const handleLogin = async ({ email, password }) => {
         invalidateAuthEpoch?.();
@@ -62,5 +71,14 @@ export const useAuth = () => {
         }
     };
 
-    return { user, loading, handleLogin, handleRegister, handleLogout };
+    return {
+        user,
+        loading,
+        handleLogin,
+        handleRegister,
+        handleLogout,
+        needsProtectedVerification,
+        verifyingProtected,
+        ensureProtectedSession
+    };
 };

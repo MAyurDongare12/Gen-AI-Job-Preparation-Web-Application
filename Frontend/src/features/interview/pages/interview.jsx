@@ -1,10 +1,26 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import '../style/interview.scss';
 import { useParams, Link } from 'react-router';
 import { useInterview } from '../hooks/useInterview.js';
 import VoiceMockModal from '../components/VoiceMockModal';
 import StarTeleprompterModal from '../components/StarTeleprompterModal';
 import { resolveAtsDisplayState } from '../utils/atsDisplayState.js';
+import { tokenizeInlineCode } from '../utils/inlineCodeText.js';
+
+function renderInlineCodeText(text) {
+    const tokens = tokenizeInlineCode(text);
+    if (tokens.length === 0) return text ?? '';
+
+    return tokens.map((token, idx) =>
+        token.type === 'code' ? (
+            <code key={idx} className='inline-code'>
+                {token.value}
+            </code>
+        ) : (
+            <React.Fragment key={idx}>{token.value}</React.Fragment>
+        )
+    );
+}
 
 const NAV_ITEMS = [
     {
@@ -53,7 +69,7 @@ const QuestionCard = ({ item, index, isOpen, toggleOpen, isBehavioral, onOpenSta
         <div className={`q-card ${isOpen ? 'q-card--expanded' : ''}`}>
             <div className='q-card__header' onClick={toggleOpen}>
                 <span className='q-card__index'>Q{index + 1}</span>
-                <p className='q-card__question'>{item.question}</p>
+                <p className='q-card__question'>{renderInlineCodeText(item.question)}</p>
                 <div className='q-card__actions'>
                     {isBehavioral && (
                         <button
@@ -99,14 +115,14 @@ const QuestionCard = ({ item, index, isOpen, toggleOpen, isBehavioral, onOpenSta
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" /></svg>
                             Interviewer Intention
                         </div>
-                        <p>{item.intention}</p>
+                        <p>{renderInlineCodeText(item.intention)}</p>
                     </div>
                     <div className='q-card__section'>
                         <div className='q-card__tag q-card__tag--answer'>
                             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
                             Tailored Model Answer
                         </div>
-                        <p>{item.answer}</p>
+                        <p>{renderInlineCodeText(item.answer)}</p>
                     </div>
 
                     {isBehavioral && (
@@ -133,7 +149,7 @@ const RoadMapDay = ({ day, checkedTasks, toggleTask }) => (
     <div className='roadmap-day'>
         <div className='roadmap-day__header'>
             <span className='roadmap-day__badge'>Day {day.day}</span>
-            <h3 className='roadmap-day__focus'>{day.focus}</h3>
+            <h3 className='roadmap-day__focus'>{renderInlineCodeText(day.focus)}</h3>
         </div>
         <ul className='roadmap-day__tasks'>
             {day.tasks.map((task, i) => {
@@ -152,7 +168,7 @@ const RoadMapDay = ({ day, checkedTasks, toggleTask }) => (
                                 </svg>
                             )}
                         </span>
-                        <span className='roadmap-task-text'>{task}</span>
+                        <span className='roadmap-task-text'>{renderInlineCodeText(task)}</span>
                     </li>
                 );
             })}
@@ -186,6 +202,62 @@ const Interview = () => {
     const { report, getReportById, isFetchingReport, isDownloadingPdf, getResumePdf, previewResumePdf, fetchAtsResumeData, getSessionContext, isSessionActive, error } = useInterview();
     const { interviewId } = useParams();
     const activeInterviewIdRef = useRef(interviewId);
+    const atsModalRef = useRef(null);
+    const atsCloseBtnRef = useRef(null);
+    const atsTriggerRef = useRef(null);
+
+    const closeAtsModal = useCallback(() => {
+        setIsAtsModalOpen(false);
+        requestAnimationFrame(() => {
+            atsTriggerRef.current?.focus();
+        });
+    }, []);
+
+    useEffect(() => {
+        if (!isAtsModalOpen) return;
+
+        // Move focus into the dialog on open
+        const focusTimer = requestAnimationFrame(() => {
+            atsCloseBtnRef.current?.focus();
+        });
+
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                closeAtsModal();
+                return;
+            }
+            if (e.key !== 'Tab' || !atsModalRef.current) return;
+
+            const focusable = Array.from(
+                atsModalRef.current.querySelectorAll(
+                    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )
+            ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+
+            if (focusable.length === 0) {
+                e.preventDefault();
+                atsModalRef.current.focus();
+                return;
+            }
+
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (e.shiftKey && (document.activeElement === first || !atsModalRef.current.contains(document.activeElement))) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && (document.activeElement === last || !atsModalRef.current.contains(document.activeElement))) {
+                e.preventDefault();
+                first.focus();
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            cancelAnimationFrame(focusTimer);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isAtsModalOpen, closeAtsModal]);
 
     const atsDisplay = resolveAtsDisplayState({
         isLoading: isAtsLoading,
@@ -407,7 +479,7 @@ const Interview = () => {
         <div className='interview-page'>
             {/* Top Breadcrumb Header */}
             <div className='interview-topbar'>
-                <Link to='/' className='back-link'>
+                <Link to='/dashboard' className='back-link'>
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <line x1="19" y1="12" x2="5" y2="12" />
                         <polyline points="12 19 5 12 12 5" />
@@ -419,8 +491,8 @@ const Interview = () => {
 
             <div className='interview-layout'>
 
-                {/* ── Left Nav ── */}
-                <nav className='interview-nav'>
+                {/* ── Left Sidebar Playbook Sections ── */}
+                <aside className='interview-nav' aria-label='Playbook sections'>
                     <div className="nav-content">
                         <p className='interview-nav__label'>Playbook Sections</p>
                         {NAV_ITEMS.map(item => (
@@ -484,6 +556,7 @@ const Interview = () => {
 
                         {/* Inspect ATS Resume Modal Button */}
                         <button
+                            ref={atsTriggerRef}
                             type='button'
                             onClick={handleOpenAtsModal}
                             className='resume-inspect-btn'
@@ -516,12 +589,12 @@ const Interview = () => {
                             Preview PDF in New Tab
                         </button>
                     </div>
-                </nav>
+                </aside>
 
                 <div className='interview-divider' />
 
                 {/* ── Center Content ── */}
-                <main className='interview-content'>
+                <div className='interview-content'>
                     {activeNav === 'technical' && (
                         <section>
                             <div className='content-header'>
@@ -609,7 +682,7 @@ const Interview = () => {
                             </div>
                         </section>
                     )}
-                </main>
+                </div>
 
                 <div className='interview-divider' />
 
@@ -670,8 +743,16 @@ const Interview = () => {
 
             {/* ── ATS Resume Inspector & Scorecard Modal ── */}
             {isAtsModalOpen && (
-                <div className='ats-modal-backdrop' onClick={() => setIsAtsModalOpen(false)}>
-                    <div className='ats-modal-dialog' onClick={(e) => e.stopPropagation()}>
+                <div className='ats-modal-backdrop' onClick={closeAtsModal}>
+                    <div
+                        ref={atsModalRef}
+                        className='ats-modal-dialog'
+                        role='dialog'
+                        aria-modal='true'
+                        aria-labelledby='ats-modal-title'
+                        tabIndex={-1}
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         {/* Modal Header */}
                         <div className='ats-modal-header'>
                             <div className='ats-modal-header__title-group'>
@@ -683,14 +764,16 @@ const Interview = () => {
                                     </span>
                                 </div>
                                 <div>
-                                    <h3 className='ats-modal-title'>ATS Resume Inspector &amp; Scorecard</h3>
+                                    <h3 id='ats-modal-title' className='ats-modal-title'>ATS Resume Inspector &amp; Scorecard</h3>
                                     <p className='ats-modal-subtitle'>Harvard Single-Column Format • Verified Grounding • Parser Compliant</p>
                                 </div>
                             </div>
                             <button
+                                ref={atsCloseBtnRef}
                                 type='button'
                                 className='ats-modal-close'
-                                onClick={() => setIsAtsModalOpen(false)}
+                                onClick={closeAtsModal}
+                                aria-label='Close ATS inspection'
                                 title='Close modal'
                             >
                                 &times;

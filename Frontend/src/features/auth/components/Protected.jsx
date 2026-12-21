@@ -1,12 +1,31 @@
 import { useAuth } from "../hooks/useAuth";
 import { Navigate, useLocation } from "react-router";
-import React from "react";
+import React, { useEffect } from "react";
+import { hasPendingLogout } from "../utils/pendingLogout";
 
 const Protected = ({ children }) => {
-    const { loading, user } = useAuth();
+    const {
+        loading,
+        user,
+        needsProtectedVerification,
+        verifyingProtected,
+        ensureProtectedSession
+    } = useAuth();
     const location = useLocation();
 
-    if (loading) {
+    const shouldVerifySession =
+        !loading &&
+        !user &&
+        Boolean(needsProtectedVerification) &&
+        !hasPendingLogout();
+
+    useEffect(() => {
+        if (shouldVerifySession && typeof ensureProtectedSession === 'function') {
+            void ensureProtectedSession();
+        }
+    }, [shouldVerifySession, ensureProtectedSession]);
+
+    if (loading || verifyingProtected || shouldVerifySession) {
         return (
             <div style={{
                 minHeight: '100vh',

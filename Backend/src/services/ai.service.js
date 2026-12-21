@@ -2019,6 +2019,37 @@ Respond ONLY with a valid JSON object matching this schema:
     };
 }
 
+function normalizeCounterOfferSubject(subject, cleanRole, signOffName) {
+    const fallbackSubject = `Following up: ${cleanRole} Offer - ${signOffName}`;
+    if (!subject || !String(subject).trim()) {
+        return fallbackSubject;
+    }
+
+    let normalized = String(subject).trim();
+    const roleLower = cleanRole.toLowerCase();
+
+    if (!normalized.toLowerCase().includes(roleLower)) {
+        if (/\bSoftware\s+Engineer\b/i.test(normalized) && roleLower !== 'software engineer') {
+            normalized = normalized.replace(/\bSoftware\s+Engineer\b/gi, cleanRole);
+        }
+        if (!normalized.toLowerCase().includes(roleLower)) {
+            return fallbackSubject;
+        }
+    }
+
+    return normalized;
+}
+
+function sanitizeUnknownYoeClaims(text) {
+    if (!text || typeof text !== 'string') return text;
+    let cleaned = text.replace(/\b(At|With)\s+(0|zero)\s+years?\s+of\s+experience,?\s*/gi, '');
+    cleaned = cleaned.replace(/\b(0|zero)\s+years?\s+of\s+experience\b/gi, 'your experience level');
+    if (cleaned.length > 0 && cleaned !== text) {
+        cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+    }
+    return cleaned.trim();
+}
+
 /**
  * Simulates a realistic salary negotiation round, benchmarks against market percentiles,
  * and provides counter-offer scripts and tactical advice.
@@ -2026,12 +2057,21 @@ Respond ONLY with a valid JSON object matching this schema:
 async function simulateSalaryNegotiation({
     role = '',
     location = '',
-    yoe = 0,
+    yoe = null,
     currentOffer = {},
     userMessage = '',
     history = [],
     candidateName = ''
 }) {
+    const cleanRole = String(role || '').trim();
+    const hasExplicitYoe =
+        yoe !== null &&
+        yoe !== undefined &&
+        String(yoe).trim() !== '' &&
+        Number.isFinite(Number(yoe)) &&
+        Number(yoe) >= 0;
+    const normalizedYoe = hasExplicitYoe ? Number(yoe) : null;
+
     const base = Number(currentOffer.base) || 0;
     const bonus = Number(currentOffer.bonus) || 0;
     const equity = Number(currentOffer.equity) || 0;
@@ -2044,9 +2084,9 @@ The candidate has received an offer and is negotiating their compensation.
 
 Context:
 Candidate Name: ${candidateName || 'Not provided'}
-Role: ${role}
+Target Role: ${cleanRole}
 Location: ${location || 'Not specified'}
-Years of Experience: ${yoe}
+Years of Experience: ${hasExplicitYoe ? `${normalizedYoe} years` : 'Not provided (unknown — do NOT assume 0 years, entry-level, or new-grad, and do NOT cite any year count in the recruiter response)'}
 Current Candidate Offer:
 - Base: $${base}
 - Annual Bonus: ${bonus}%
@@ -2061,13 +2101,13 @@ Negotiation History so far:
 ${history.map((h, i) => `Round ${i+1}: Candidate: "${h.candidate}" | Recruiter: "${h.recruiter}"`).join('\n') || 'First round of negotiation'}
 
 Your Task:
-1. Provide accurate, realistic market benchmark percentiles (P25, P50, P75, P90 Total Comp) for this role, location, and YOE.
-2. Play the role of the Recruiter: Respond realistically. If the candidate makes a strong case, budge slightly or offer alternative levers (e.g. sign-on bonus or equity refreshers). If they are demanding or lack leverage, firmly defend the band.
+1. Provide accurate, realistic market benchmark percentiles (P25, P50, P75, P90 Total Comp) for this exact role ("${cleanRole}"), location, and experience context.
+2. Play the role of the Recruiter: Respond realistically. If the candidate makes a strong case, budge slightly or offer alternative levers (e.g. sign-on bonus or equity refreshers). If they are demanding or lack leverage, firmly defend the band. If Years of Experience is "Not provided", never claim the candidate has 0 years of experience or is entry-level/new-grad.
 3. Score the candidate's negotiation tactics:
    - firmnessScore (0-100)
    - goodwillScore (0-100: how well they maintain warm professional relationship)
    - recruiterWillingness ("Low" | "Medium" | "High")
-4. Provide an executive-grade Counter-Offer Email Draft with exact polite, high-leverage wording. Sign off using "${signOffName}".
+4. Provide an executive-grade Counter-Offer Email Draft with exact polite, high-leverage wording. The email subject MUST preserve the exact Target Role "${cleanRole}" (e.g., "Following up: ${cleanRole} Offer - ${signOffName}") — never replace or generalize it to "Software Engineer". Sign off using "${signOffName}".
 5. Provide 2-3 strategic next moves.
 
 Respond ONLY with a valid JSON object matching this schema:
@@ -2089,7 +2129,7 @@ Respond ONLY with a valid JSON object matching this schema:
     "critique": "<2 sentences analyzing candidate's leverage and framing>"
   },
   "counterOfferEmailDraft": {
-    "subject": "<Compelling, polite subject line>",
+    "subject": "<Polite, specific subject referencing '${cleanRole}' (e.g. 'Following up: ${cleanRole} Offer - ${signOffName}')>",
     "body": "<Complete, polished email text ready to send, including placeholder for [Recruiter Name] and signed off as ${signOffName}>"
   },
   "recommendedNextMoves": [
@@ -2103,13 +2143,26 @@ Respond ONLY with a valid JSON object matching this schema:
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
-            if (candidateName && parsed.counterOfferEmailDraft) {
-                if (parsed.counterOfferEmailDraft.subject) {
-                    parsed.counterOfferEmailDraft.subject = parsed.counterOfferEmailDraft.subject.replace(/\[Your Name\]/gi, signOffName);
+            if (!hasExplicitYoe) {
+                parsed.recruiterResponse = sanitizeUnknownYoeClaims(parsed.recruiterResponse);
+                if (parsed.negotiationTactics?.critique) {
+                    parsed.negotiationTactics.critique = sanitizeUnknownYoeClaims(parsed.negotiationTactics.critique);
                 }
-                if (parsed.counterOfferEmailDraft.body) {
-                    parsed.counterOfferEmailDraft.body = parsed.counterOfferEmailDraft.body.replace(/\[Your Name\]/gi, signOffName);
+            }
+            if (parsed.counterOfferEmailDraft) {
+                if (candidateName) {
+                    if (parsed.counterOfferEmailDraft.subject) {
+                        parsed.counterOfferEmailDraft.subject = parsed.counterOfferEmailDraft.subject.replace(/\[Your Name\]/gi, signOffName);
+                    }
+                    if (parsed.counterOfferEmailDraft.body) {
+                        parsed.counterOfferEmailDraft.body = parsed.counterOfferEmailDraft.body.replace(/\[Your Name\]/gi, signOffName);
+                    }
                 }
+                parsed.counterOfferEmailDraft.subject = normalizeCounterOfferSubject(
+                    parsed.counterOfferEmailDraft.subject,
+                    cleanRole,
+                    signOffName
+                );
             }
             return parsed;
         }
@@ -2118,7 +2171,7 @@ Respond ONLY with a valid JSON object matching this schema:
     }
 
     // High-quality deterministic fallback
-    const estP50 = Math.round(Math.max(base, 100000) + (yoe * 10000));
+    const estP50 = Math.round(Math.max(base, 100000) + ((hasExplicitYoe ? normalizedYoe : 0) * 10000));
     return {
         marketBenchmark: {
             currency: "USD",
@@ -2137,8 +2190,8 @@ Respond ONLY with a valid JSON object matching this schema:
             critique: "You maintained a collaborative tone while anchoring your value to concrete market benchmarks."
         },
         counterOfferEmailDraft: {
-            subject: `Excitement regarding ${role} Offer & Compensation Alignment - ${signOffName}`,
-            body: `Dear [Recruiter Name],\n\nThank you so much for extending the offer for the ${role} position. I am genuinely thrilled about the opportunity to contribute to the team's mission.\n\nAfter reviewing the full compensation package against current market data and my background, I would be ready to sign immediately if we could bring the base salary to $${Math.round(base * 1.1).toLocaleString()} or adjust the sign-on bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this. I look forward to finalizing our partnership.\n\nWarm regards,\n${signOffName}`
+            subject: `Excitement regarding ${cleanRole} Offer & Compensation Alignment - ${signOffName}`,
+            body: `Dear [Recruiter Name],\n\nThank you so much for extending the offer for the ${cleanRole} position. I am genuinely thrilled about the opportunity to contribute to the team's mission.\n\nAfter reviewing the full compensation package against current market data and my background, I would be ready to sign immediately if we could bring the base salary to $${Math.round(base * 1.1).toLocaleString()} or adjust the sign-on bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this. I look forward to finalizing our partnership.\n\nWarm regards,\n${signOffName}`
         },
         recommendedNextMoves: [
             "Use sign-on bonus as the primary bridge if the hiring manager states base salary bands are capped.",
@@ -2678,6 +2731,8 @@ module.exports = {
     evaluateMockAnswer,
     gradeStarAnswer,
     simulateSalaryNegotiation,
+    normalizeCounterOfferSubject,
+    sanitizeUnknownYoeClaims,
     getCompanyIntelligence,
     auditPortfolio,
     generateReferralOutreach,

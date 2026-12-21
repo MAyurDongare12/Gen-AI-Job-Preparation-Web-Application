@@ -124,11 +124,25 @@ export async function syncPendingLogout({ logoutFn, storage = getDefaultStorage(
  * Executes startup session initialization while suppressing session restoration
  * whenever an offline logout remains pending server confirmation.
  */
-export async function initializeAuthSession({ getMeFn, logoutFn, storage = getDefaultStorage() }) {
+export function hasStoredSessionHint(storage = getDefaultStorage()) {
+    return readStoredUserSafe(storage) !== null;
+}
+
+export async function initializeAuthSession({
+    getMeFn,
+    logoutFn,
+    storage = getDefaultStorage(),
+    onlyWithSessionHint = false
+}) {
     if (hasPendingLogout(storage)) {
         const pendingSync = await syncPendingLogout({ logoutFn, storage });
         removeStoredUser(storage);
         return { user: null, pendingSync };
+    }
+
+    if (onlyWithSessionHint && !hasStoredSessionHint(storage)) {
+        removeStoredUser(storage);
+        return { user: null, pendingSync: null, skippedProbe: true };
     }
 
     const logoutMarkerBefore = getLogoutSyncMarker(storage);
@@ -283,12 +297,14 @@ export function handleCrossTabStorageEvent(
     return { invalidated: false, action: 'ignored' };
 }
 
-function readStoredUserSafe(storage = getDefaultStorage()) {
+export function readStoredUserSafe(storage = getDefaultStorage()) {
     try {
         const raw = storage?.getItem(USER_STORAGE_KEY);
         if (!raw || raw === 'undefined') return null;
         const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        if (!parsed._id && !parsed.id && !parsed.email && !parsed.username) return null;
+        return parsed;
     } catch {
         return null;
     }
