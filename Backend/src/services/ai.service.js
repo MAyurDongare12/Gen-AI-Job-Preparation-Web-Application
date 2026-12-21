@@ -1,5 +1,12 @@
 const { GoogleGenerativeAI } = require('@google/generative-ai');
-const puppeteer = require('puppeteer')
+const puppeteer = require('puppeteer');
+const {
+    normalizeOfferCurrency,
+    CURRENCY_META,
+    computeOfferCompensation,
+    formatOfferMoney,
+    formatCompactOfferMoney
+} = require('../utils/salaryCurrency');
 
 
 const ai = new GoogleGenerativeAI(process.env.GOOGLE_GENAI_API_KEY)
@@ -2058,11 +2065,14 @@ async function simulateSalaryNegotiation({
     role = '',
     location = '',
     yoe = null,
+    currency = 'USD',
     currentOffer = {},
     userMessage = '',
     history = [],
     candidateName = ''
 }) {
+    const activeCurrency = normalizeOfferCurrency(currency, 'USD') || 'USD';
+    const currencyMeta = CURRENCY_META[activeCurrency];
     const cleanRole = String(role || '').trim();
     const hasExplicitYoe =
         yoe !== null &&
@@ -2072,56 +2082,72 @@ async function simulateSalaryNegotiation({
         Number(yoe) >= 0;
     const normalizedYoe = hasExplicitYoe ? Number(yoe) : null;
 
-    const base = Number(currentOffer.base) || 0;
-    const bonus = Number(currentOffer.bonus) || 0;
-    const equity = Number(currentOffer.equity) || 0;
-    const signon = Number(currentOffer.signon) || 0;
-    const totalComp = base + (base * (bonus / 100)) + equity + signon;
+    const {
+        base,
+        bonusPercent,
+        annualBonus,
+        annualizedEquity,
+        joiningBonus,
+        recurringAnnualComp,
+        firstYearTotalComp
+    } = computeOfferCompensation(currentOffer);
     const signOffName = candidateName ? String(candidateName).trim() : '[Your Name]';
 
-    const prompt = `You are a Principal Compensation Consultant and Expert Tech Recruiter at a Tier-1 tech company.
-The candidate has received an offer and is negotiating their compensation.
+    const formattedBase = formatOfferMoney(base, activeCurrency);
+    const formattedAnnualBonus = formatOfferMoney(annualBonus, activeCurrency);
+    const formattedEquity = formatOfferMoney(annualizedEquity, activeCurrency);
+    const formattedJoining = formatOfferMoney(joiningBonus, activeCurrency);
+    const formattedRecurring = formatOfferMoney(recurringAnnualComp, activeCurrency);
+    const formattedFirstYear = formatOfferMoney(firstYearTotalComp, activeCurrency);
+    const compactRecurring = formatCompactOfferMoney(recurringAnnualComp, activeCurrency, { annualLpa: activeCurrency === 'INR' });
+    const compactFirstYear = formatCompactOfferMoney(firstYearTotalComp, activeCurrency, { annualLpa: false });
+
+    const prompt = `You are a Principal Compensation Consultant and Expert Tech Recruiter.
+The candidate has received an offer and is negotiating their compensation in ${currencyMeta.name} (${activeCurrency}, symbol ${currencyMeta.symbol}).
 
 Context:
 Candidate Name: ${candidateName || 'Not provided'}
 Target Role: ${cleanRole}
 Location: ${location || 'Not specified'}
+Currency: ${activeCurrency} (${currencyMeta.name}, symbol ${currencyMeta.symbol}) — ALL amounts MUST stay strictly in ${activeCurrency}. NEVER convert between INR and USD and NEVER use another currency's symbol.
 Years of Experience: ${hasExplicitYoe ? `${normalizedYoe} years` : 'Not provided (unknown — do NOT assume 0 years, entry-level, or new-grad, and do NOT cite any year count in the recruiter response)'}
-Current Candidate Offer:
-- Base: $${base}
-- Annual Bonus: ${bonus}%
-- Annual Equity/RSUs: $${equity}/year
-- Sign-on Bonus: $${signon}
-- Total Annualized Comp: ~$${Math.round(totalComp)}
+Current Candidate Offer (${activeCurrency}):
+- Fixed Base Salary (per year): ${formattedBase}
+- Variable Annual Performance Bonus: ${bonusPercent}% (${formattedAnnualBonus}/year — conditional/variable, not guaranteed cash)
+- Annualized Equity / RSUs: ${formattedEquity}/year (estimated vesting value; equity value fluctuates and is not guaranteed cash)
+- Recurring Annual Compensation (Base + Target Bonus + Annualized Equity): ${formattedRecurring} (${compactRecurring})
+- One-Time Joining Bonus (Year-1 only, non-recurring): ${formattedJoining}
+- First-Year Total Compensation (Recurring + One-Time Joining Bonus): ${formattedFirstYear} (${compactFirstYear})
 
 Candidate's Counter / Message to Recruiter:
-"${userMessage || 'I would love to explore if we can bridge the gap on base salary and sign-on bonus to reflect current market rates.'}"
+"${userMessage || `I would love to explore if we can improve the ${currencyMeta.name} base salary or joining bonus to align with role scope.`}"
 
 Negotiation History so far:
 ${history.map((h, i) => `Round ${i+1}: Candidate: "${h.candidate}" | Recruiter: "${h.recruiter}"`).join('\n') || 'First round of negotiation'}
 
 Your Task:
-1. Provide accurate, realistic market benchmark percentiles (P25, P50, P75, P90 Total Comp) for this exact role ("${cleanRole}"), location, and experience context.
-2. Play the role of the Recruiter: Respond realistically. If the candidate makes a strong case, budge slightly or offer alternative levers (e.g. sign-on bonus or equity refreshers). If they are demanding or lack leverage, firmly defend the band. If Years of Experience is "Not provided", never claim the candidate has 0 years of experience or is entry-level/new-grad.
+1. Provide a Simulated Salary Reference Range (P25, P50, P75, P90 Recurring Annual Comp in whole numbers strictly in ${activeCurrency}) strictly as illustrative AI-generated simulation estimates for negotiation practice. NEVER present these figures as verified company salary surveys, live market statistics, or employer-specific internal pay bands.
+2. Play the role of the Recruiter: Respond realistically in ${activeCurrency} (e.g., ${activeCurrency === 'INR' ? 'using ₹ / LPA / lakh conventions accurately' : 'using $ USD conventions accurately'}). Clearly distinguish fixed base cash, variable bonus, non-cash equity, and one-time joining bonus. If Years of Experience is "Not provided", never claim the candidate has 0 years of experience or is entry-level/new-grad.
 3. Score the candidate's negotiation tactics:
    - firmnessScore (0-100)
-   - goodwillScore (0-100: how well they maintain warm professional relationship)
+   - goodwillScore (0-100)
    - recruiterWillingness ("Low" | "Medium" | "High")
-4. Provide an executive-grade Counter-Offer Email Draft with exact polite, high-leverage wording. The email subject MUST preserve the exact Target Role "${cleanRole}" (e.g., "Following up: ${cleanRole} Offer - ${signOffName}") — never replace or generalize it to "Software Engineer". Sign off using "${signOffName}".
-5. Provide 2-3 strategic next moves.
+4. Provide an executive-grade Counter-Offer Email Draft strictly in ${activeCurrency} matching the candidate's exact deterministic numbers (${formattedRecurring} recurring / ${formattedFirstYear} Year-1). The email subject MUST preserve the exact Target Role "${cleanRole}" (e.g., "Following up: ${cleanRole} Offer - ${signOffName}") — never replace or generalize it to "Software Engineer". Sign off using "${signOffName}".
+5. Provide 2-3 practical next moves consistent with ${activeCurrency} compensation mechanics.
 
 Respond ONLY with a valid JSON object matching this schema:
 {
   "marketBenchmark": {
-    "currency": "USD",
-    "p25": <number>,
-    "p50": <number>,
-    "p75": <number>,
-    "p90": <number>,
-    "totalCompensationOffer": ${Math.round(totalComp)},
-    "percentileRank": "<e.g., 'P48 (Around market median)', 'P22 (Below market)', 'P85 (Top of market)'>"
+    "currency": "${activeCurrency}",
+    "p25": <number in ${activeCurrency}>,
+    "p50": <number in ${activeCurrency}>,
+    "p75": <number in ${activeCurrency}>,
+    "p90": <number in ${activeCurrency}>,
+    "totalCompensationOffer": ${Math.round(recurringAnnualComp)},
+    "firstYearTotalCompensation": ${Math.round(firstYearTotalComp)},
+    "percentileRank": "<e.g., 'Simulated Reference: ~P48 (AI estimate)' or 'Simulated Reference: ~P65'>"
   },
-  "recruiterResponse": "<realistic recruiter quote reacting to candidate's counter-proposal>",
+  "recruiterResponse": "<realistic recruiter quote strictly in ${activeCurrency}>",
   "negotiationTactics": {
     "firmnessScore": <number 0-100>,
     "goodwillScore": <number 0-100>,
@@ -2130,7 +2156,7 @@ Respond ONLY with a valid JSON object matching this schema:
   },
   "counterOfferEmailDraft": {
     "subject": "<Polite, specific subject referencing '${cleanRole}' (e.g. 'Following up: ${cleanRole} Offer - ${signOffName}')>",
-    "body": "<Complete, polished email text ready to send, including placeholder for [Recruiter Name] and signed off as ${signOffName}>"
+    "body": "<Complete, polished email text in ${activeCurrency}, including [Recruiter Name] placeholder and signed off as ${signOffName}>"
   },
   "recommendedNextMoves": [
     "<strategic advice 1>",
@@ -2143,6 +2169,11 @@ Respond ONLY with a valid JSON object matching this schema:
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
+            if (parsed.marketBenchmark && typeof parsed.marketBenchmark === 'object') {
+                parsed.marketBenchmark.currency = activeCurrency;
+                parsed.marketBenchmark.totalCompensationOffer = Math.round(recurringAnnualComp);
+                parsed.marketBenchmark.firstYearTotalCompensation = Math.round(firstYearTotalComp);
+            }
             if (!hasExplicitYoe) {
                 parsed.recruiterResponse = sanitizeUnknownYoeClaims(parsed.recruiterResponse);
                 if (parsed.negotiationTactics?.critique) {
@@ -2170,32 +2201,42 @@ Respond ONLY with a valid JSON object matching this schema:
         console.error("Gemini simulateSalaryNegotiation error:", err?.message || 'Unknown error');
     }
 
-    // High-quality deterministic fallback
-    const estP50 = Math.round(Math.max(base, 100000) + ((hasExplicitYoe ? normalizedYoe : 0) * 10000));
+    // High-quality deterministic fallback strictly aligned to activeCurrency & deterministic calculations
+    const estP50 = activeCurrency === 'INR'
+        ? Math.round(recurringAnnualComp + ((hasExplicitYoe ? normalizedYoe : 0) * 100000))
+        : Math.round(Math.max(recurringAnnualComp, 100000) + ((hasExplicitYoe ? normalizedYoe : 0) * 10000));
+    const targetBaseSuggested = formatOfferMoney(Math.round(base * 1.1), activeCurrency);
+    const displayRecurringComp = activeCurrency === 'INR'
+        ? `${formattedRecurring} (${compactRecurring})`
+        : `${formattedRecurring} annually`;
+
     return {
         marketBenchmark: {
-            currency: "USD",
+            currency: activeCurrency,
             p25: Math.round(estP50 * 0.85),
             p50: estP50,
             p75: Math.round(estP50 * 1.25),
             p90: Math.round(estP50 * 1.55),
-            totalCompensationOffer: Math.round(totalComp),
-            percentileRank: totalComp < estP50 ? "P40 (Slightly below market median)" : "P65 (Competitive market rate)"
+            totalCompensationOffer: Math.round(recurringAnnualComp),
+            firstYearTotalCompensation: Math.round(firstYearTotalComp),
+            percentileRank: recurringAnnualComp < estP50
+                ? "Simulated Reference: ~P40 (AI estimate)"
+                : "Simulated Reference: ~P65 (AI estimate)"
         },
-        recruiterResponse: "Thank you for being transparent about your expectations. While our base salary bands are strictly tied to team equity and leveling, I can speak with the compensation committee to see if we can increase the sign-on bonus or allocate an additional equity grant to bridge the gap.",
+        recruiterResponse: `Thank you for sharing your perspective. While our fixed base band around ${formattedBase} is structured for internal team parity, let us explore whether a higher one-time joining bonus or an equity refresh can help close the gap on your ${displayRecurringComp} recurring offer.`,
         negotiationTactics: {
             firmnessScore: 82,
             goodwillScore: 88,
             recruiterWillingness: "Medium",
-            critique: "You maintained a collaborative tone while anchoring your value to concrete market benchmarks."
+            critique: "You maintained a constructive tone while separating fixed annual base, variable components, and one-time Year-1 cash."
         },
         counterOfferEmailDraft: {
             subject: `Excitement regarding ${cleanRole} Offer & Compensation Alignment - ${signOffName}`,
-            body: `Dear [Recruiter Name],\n\nThank you so much for extending the offer for the ${cleanRole} position. I am genuinely thrilled about the opportunity to contribute to the team's mission.\n\nAfter reviewing the full compensation package against current market data and my background, I would be ready to sign immediately if we could bring the base salary to $${Math.round(base * 1.1).toLocaleString()} or adjust the sign-on bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this. I look forward to finalizing our partnership.\n\nWarm regards,\n${signOffName}`
+            body: `Dear [Recruiter Name],\n\nThank you very much for extending the offer for the ${cleanRole} position. I am genuinely excited about joining the team and contributing from day one.\n\nAfter reviewing the full compensation breakdown (${formattedBase} fixed annual base and ${displayRecurringComp} recurring annual compensation${joiningBonus > 0 ? `, plus the ${formattedJoining} one-time joining bonus` : ''}), I would be ready to move forward immediately if we could adjust the fixed base salary toward ${targetBaseSuggested} or strengthen the one-time joining bonus to bridge the difference.\n\nPlease let me know if there is flexibility to explore this together.\n\nWarm regards,\n${signOffName}`
         },
         recommendedNextMoves: [
-            "Use sign-on bonus as the primary bridge if the hiring manager states base salary bands are capped.",
-            "Reiterate your immediate willingness to sign upon reaching this threshold to eliminate recruiter hesitation."
+            "Focus first on fixed annual base salary since percentage performance bonuses and future raises compound from base.",
+            "Keep one-time joining bonus separate from recurring annual compensation and clarify any clawback or repayment period in writing."
         ]
     };
 }

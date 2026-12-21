@@ -16,6 +16,7 @@ const {
 const interviewReportModel = require("../models/interviewReport.model");
 const userModel = require("../models/user.model");
 const { sendControllerError } = require("../utils/errorResponse");
+const { normalizeOfferCurrency, validateNonNegativeNumber } = require("../utils/salaryCurrency");
 
 function requireValidObjectId(id, res, label = "identifier") {
     const strId = id == null ? '' : String(id).trim();
@@ -461,11 +462,34 @@ async function gradeStarAnswerController(req, res) {
  */
 async function salaryNegotiationController(req, res) {
     try {
-        const { role, location, yoe, currentOffer, userMessage, history, candidateName: explicitCandidateName } = req.body;
+        const { role, location, yoe, currency, currentOffer, userMessage, history, candidateName: explicitCandidateName } = req.body;
 
-        if (!role || !String(role).trim() || !currentOffer || !(Number(currentOffer.base) > 0)) {
+        const normalizedCurrency = normalizeOfferCurrency(currency, 'USD');
+        if (!normalizedCurrency) {
+            return res.status(400).json({
+                message: "Unsupported currency. Please select INR or USD."
+            });
+        }
+
+        if (!role || !String(role).trim() || !currentOffer || typeof currentOffer !== 'object') {
             return res.status(400).json({
                 message: "Target role title and a valid base salary are required."
+            });
+        }
+
+        const baseCheck = validateNonNegativeNumber(currentOffer.base, 'Base salary', { requiredPositive: true });
+        if (!baseCheck.valid) {
+            return res.status(400).json({
+                message: "Target role title and a valid base salary are required."
+            });
+        }
+
+        const bonusCheck = validateNonNegativeNumber(currentOffer.bonus, 'Annual performance bonus (%)', { max: 500 });
+        const equityCheck = validateNonNegativeNumber(currentOffer.equity, 'Annualized equity / RSU value');
+        const signonCheck = validateNonNegativeNumber(currentOffer.signon, 'One-time joining bonus');
+        if (!bonusCheck.valid || !equityCheck.valid || !signonCheck.valid) {
+            return res.status(400).json({
+                message: bonusCheck.error || equityCheck.error || signonCheck.error
             });
         }
 
@@ -494,7 +518,13 @@ async function salaryNegotiationController(req, res) {
             role: String(role).trim(),
             location: location ? String(location).trim() : '',
             yoe: normalizedYoe,
-            currentOffer: currentOffer || {},
+            currency: normalizedCurrency,
+            currentOffer: {
+                base: baseCheck.value,
+                bonus: bonusCheck.value,
+                equity: equityCheck.value,
+                signon: signonCheck.value
+            },
             userMessage: userMessage || '',
             history: Array.isArray(history) ? history : [],
             candidateName

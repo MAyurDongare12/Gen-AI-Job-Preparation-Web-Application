@@ -93,11 +93,12 @@ export const gradeStarAnswerApi = async ({ question, answer, targetRole }) => {
 /**
  * @description Service to simulate salary negotiation, market benchmark, and counter-offer drafting
  */
-export const simulateSalaryNegotiationApi = async ({ role, location, yoe, currentOffer, userMessage, history, candidateName }) => {
+export const simulateSalaryNegotiationApi = async ({ role, location, yoe, currency, currentOffer, userMessage, history, candidateName }) => {
     const response = await api.post("/api/interview/salary/negotiate", {
         role,
         location,
         yoe,
+        currency,
         currentOffer,
         userMessage,
         history,
