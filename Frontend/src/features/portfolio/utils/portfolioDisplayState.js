@@ -4,6 +4,41 @@
  * insufficient submissions, and unavailable AI evaluations.
  */
 
+export function hasSubstantivePortfolioText(rawText, { minLength = 15, isCode = false } = {}) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return false;
+
+    const withoutUrls = trimmed.replace(/https?:\/\/\S+/gi, ' ');
+    const withoutRepeatedPunct = withoutUrls.replace(/([^\p{L}\p{N}\s])\1{3,}/gu, ' ');
+    const compact = withoutRepeatedPunct.replace(/\s+/g, ' ').trim();
+
+    if (compact.length < minLength) {
+        return false;
+    }
+
+    const letters = compact.match(/\p{L}/gu) || [];
+    const alnum = compact.match(/[\p{L}\p{N}]/gu) || [];
+    const minLetters = isCode ? 2 : 6;
+    const minAlnum = isCode ? 4 : 8;
+
+    if (letters.length < minLetters || alnum.length < minAlnum) {
+        return false;
+    }
+
+    const uniqueAlnum = new Set(alnum.map((ch) => ch.toLowerCase()));
+    if (uniqueAlnum.size < 3) {
+        return false;
+    }
+
+    const words = compact.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [];
+    const uniqueWords = new Set(words);
+    if (words.length >= 4 && uniqueWords.size <= 2 && uniqueWords.size / words.length < 0.4) {
+        return false;
+    }
+
+    return true;
+}
+
 export function validatePortfolioForm({
     repoUrl = '',
     codeSnippet = '',
@@ -43,11 +78,12 @@ export function validatePortfolioForm({
         }
     }
 
-    const hasEvidence = Boolean(cleanRepoUrl) || cleanProjectDescription.length >= 15 || cleanCodeSnippet.length >= 20;
-    if (!hasEvidence) {
+    const hasValidDescription = hasSubstantivePortfolioText(cleanProjectDescription, { minLength: 15, isCode: false });
+    const hasValidCode = hasSubstantivePortfolioText(cleanCodeSnippet, { minLength: 20, isCode: true });
+    if (!hasValidDescription && !hasValidCode) {
         return {
             valid: false,
-            error: 'Please provide a valid repository URL, a project description (at least 15 characters), or a code snippet (at least 20 characters).'
+            error: 'Please provide a meaningful project description (at least 15 characters) or a substantive code snippet (at least 20 characters). Repository URLs and repetitive filler do not substitute for evidence.'
         };
     }
 

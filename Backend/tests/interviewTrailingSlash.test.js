@@ -248,11 +248,16 @@ describe('Phase 2.41 Interview API Trailing-Slash & Proxy Compatibility Suite', 
             t.mock.method(tokenBlacklistModel, 'findOne', async () => null);
             t.mock.method(interviewReportModel, 'find', () => ({
                 select: () => ({
-                    sort: async () => ([
-                        { _id: new mongoose.Types.ObjectId().toString(), title: 'Staff Engineer', matchScore: 84 }
-                    ])
+                    sort: () => ({
+                        skip: () => ({
+                            limit: async () => ([
+                                { _id: new mongoose.Types.ObjectId().toString(), title: 'Staff Engineer', matchScore: 84 }
+                            ])
+                        })
+                    })
                 })
             }));
+            t.mock.method(interviewReportModel, 'countDocuments', async () => 1);
 
             try {
                 const res = await request(app)

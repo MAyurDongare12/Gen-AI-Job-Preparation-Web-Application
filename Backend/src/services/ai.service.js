@@ -13,6 +13,145 @@ const ai = new GoogleGenerativeAI(process.env.GOOGLE_GENAI_API_KEY)
 
 const PRIMARY_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const FALLBACK_MODEL = "gemini-2.0-flash";
+const GEMINI_ATTEMPT_TIMEOUT_MS = 25000;
+const GEMINI_TOTAL_RETRY_BUDGET_MS = 45000;
+const PUPPETEER_OPERATION_TIMEOUT_MS = 25000;
+const PDF_SEMAPHORE_MAX_CONCURRENT = 1;
+const PDF_SEMAPHORE_QUEUE_TIMEOUT_MS = 15000;
+const PDF_SEMAPHORE_MAX_QUEUE_SIZE = 5;
+const PDF_RETRY_AFTER_SECONDS = 5;
+
+class AiTimeoutError extends Error {
+    constructor(message = 'AI generation request timed out.', details = {}) {
+        super(message);
+        this.name = 'AiTimeoutError';
+        this.code = 'AI_TIMEOUT';
+        this.status = 504;
+        this.statusCode = 504;
+        this.isTimeout = true;
+        this.aborted = Boolean(details.aborted);
+    }
+}
+
+class PdfServiceBusyError extends Error {
+    constructor(message = 'PDF generation service is currently busy. Please try again shortly.', retryAfterSeconds = PDF_RETRY_AFTER_SECONDS, code = 'PDF_SERVICE_BUSY') {
+        super(message);
+        this.name = 'PdfServiceBusyError';
+        this.code = code;
+        this.status = 503;
+        this.statusCode = 503;
+        this.retryAfterSeconds = retryAfterSeconds;
+    }
+}
+
+class PuppeteerTimeoutError extends Error {
+    constructor(message = 'Puppeteer PDF operation timed out.') {
+        super(message);
+        this.name = 'PuppeteerTimeoutError';
+        this.code = 'PUPPETEER_TIMEOUT';
+    }
+}
+
+function isServiceUnavailablePdfError(err) {
+    return Boolean(err) && (err instanceof PdfServiceBusyError || err.status === 503 || err.statusCode === 503);
+}
+
+/**
+ * In-process bounded semaphore for heavyweight Chromium PDF rendering.
+ * Note: This coordinates capacity within a single Node.js process; horizontal
+ * multi-instance deployments maintain independent per-process limits.
+ */
+function createConcurrencySemaphore({
+    maxConcurrent = PDF_SEMAPHORE_MAX_CONCURRENT,
+    maxQueueSize = PDF_SEMAPHORE_MAX_QUEUE_SIZE,
+    queueTimeoutMs = PDF_SEMAPHORE_QUEUE_TIMEOUT_MS,
+    retryAfterSeconds = PDF_RETRY_AFTER_SECONDS
+} = {}) {
+    let activeCount = 0;
+    const waitQueue = [];
+
+    const makeSlotToken = () => {
+        let released = false;
+        return {
+            release() {
+                if (released) return;
+                released = true;
+
+                while (waitQueue.length > 0) {
+                    const nextWaiter = waitQueue.shift();
+                    if (!nextWaiter || nextWaiter.settled) continue;
+                    nextWaiter.settled = true;
+                    if (nextWaiter.timer !== null) {
+                        clearTimeout(nextWaiter.timer);
+                        nextWaiter.timer = null;
+                    }
+                    // Ownership transfers directly; activeCount remains unchanged.
+                    nextWaiter.resolve(makeSlotToken());
+                    return;
+                }
+
+                activeCount = Math.max(0, activeCount - 1);
+            }
+        };
+    };
+
+    const acquire = () => {
+        if (activeCount < maxConcurrent) {
+            activeCount += 1;
+            return Promise.resolve(makeSlotToken());
+        }
+
+        if (waitQueue.length >= maxQueueSize) {
+            return Promise.reject(new PdfServiceBusyError(
+                'PDF generation queue is full. Please retry in a few seconds.',
+                retryAfterSeconds,
+                'PDF_QUEUE_FULL'
+            ));
+        }
+
+        return new Promise((resolve, reject) => {
+            const waiter = {
+                settled: false,
+                timer: null,
+                resolve,
+                reject
+            };
+
+            waiter.timer = setTimeout(() => {
+                if (waiter.settled) return;
+                waiter.settled = true;
+                waiter.timer = null;
+                const idx = waitQueue.indexOf(waiter);
+                if (idx !== -1) {
+                    waitQueue.splice(idx, 1);
+                }
+                reject(new PdfServiceBusyError(
+                    'Timed out waiting for an available PDF generation worker. Please try again shortly.',
+                    retryAfterSeconds,
+                    'PDF_QUEUE_TIMEOUT'
+                ));
+            }, queueTimeoutMs);
+
+            if (typeof waiter.timer.unref === 'function') {
+                waiter.timer.unref();
+            }
+
+            waitQueue.push(waiter);
+        });
+    };
+
+    const getState = () => ({
+        activeCount,
+        queuedCount: waitQueue.length,
+        maxConcurrent,
+        maxQueueSize,
+        queueTimeoutMs
+    });
+
+    return { acquire, getState };
+}
+
+const defaultPdfSemaphore = createConcurrencySemaphore();
 
 /**
  * Robust parser for LLM responses, stripping Markdown fences and regex matching embedded JSON
@@ -40,17 +179,117 @@ function parseAiJsonResponse(text, defaultFallback = null) {
 }
 
 /**
- * Retry a function with exponential backoff for transient errors (e.g. 503, 429).
+ * Runs an async operation with a bounded wait timeout and AbortController signal.
+ * Late promise rejections after timeout are swallowed cleanly so Node never raises
+ * an unhandledRejection.
  */
-async function withRetry(fn, maxRetries = 3, baseDelayMs = 2000) {
+async function runWithAbortTimeout(fn, timeoutMs, timeoutLabel = 'Operation') {
+    const controller = new AbortController();
+    const requestOptions = timeoutMs !== null && timeoutMs !== undefined
+        ? { signal: controller.signal, timeout: timeoutMs }
+        : { signal: controller.signal };
+
+    let attemptPromise;
+    try {
+        attemptPromise = Promise.resolve().then(() => fn(requestOptions));
+    } catch (syncErr) {
+        return Promise.reject(syncErr);
+    }
+
+    if (timeoutMs === null || timeoutMs === undefined || !Number.isFinite(timeoutMs)) {
+        return attemptPromise;
+    }
+
+    // Prevent late rejection from abandoned promise if timeout settles first
+    attemptPromise.catch(() => {});
+
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            const timeoutErr = new AiTimeoutError(
+                `${timeoutLabel} timed out after ${timeoutMs}ms.`,
+                { aborted: true }
+            );
+            try {
+                controller.abort(timeoutErr);
+            } catch (_) {
+                // ignore abort handler errors
+            }
+            reject(timeoutErr);
+        }, Math.max(0, timeoutMs));
+
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+
+        attemptPromise.then(
+            (res) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(res);
+            },
+            (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        );
+    });
+}
+
+/**
+ * Retry a function with exponential backoff for transient errors (e.g. 503, 429),
+ * bounded by optional per-attempt timeout and overall deadline budget.
+ */
+async function withRetry(fn, maxRetries = 3, baseDelayMs = 2000, options = {}) {
+    const deadlineAt = Number.isFinite(options.deadlineAt)
+        ? options.deadlineAt
+        : (Number.isFinite(options.totalTimeoutMs) ? Date.now() + options.totalTimeoutMs : null);
+    const attemptTimeoutMs = Number.isFinite(options.attemptTimeoutMs) && options.attemptTimeoutMs > 0
+        ? options.attemptTimeoutMs
+        : null;
+
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        let effectiveAttemptTimeout = attemptTimeoutMs;
+        if (deadlineAt !== null) {
+            const remainingMs = deadlineAt - Date.now();
+            if (remainingMs <= 0) {
+                throw new AiTimeoutError('AI request total retry budget expired.', { aborted: true });
+            }
+            effectiveAttemptTimeout = effectiveAttemptTimeout !== null
+                ? Math.min(effectiveAttemptTimeout, remainingMs)
+                : remainingMs;
+        }
+
         try {
-            return await fn();
+            if (effectiveAttemptTimeout !== null) {
+                return await runWithAbortTimeout(fn, effectiveAttemptTimeout, 'Gemini API request');
+            }
+            return await fn({});
         } catch (error) {
-            const status = error.status || (error.response && error.response.status);
-            const isRetryable = status === 503 || status === 429 || error.message?.includes('RESOURCE_EXHAUSTED') || error.message?.includes('Overloaded');
+            const isTimeoutOrAbort = error instanceof AiTimeoutError ||
+                error?.code === 'AI_TIMEOUT' ||
+                error?.isTimeout === true ||
+                error?.name === 'AbortError';
+            const status = error?.status || (error?.response && error.response.status);
+            const isRetryable = !isTimeoutOrAbort && (
+                status === 503 ||
+                status === 429 ||
+                error?.message?.includes('RESOURCE_EXHAUSTED') ||
+                error?.message?.includes('Overloaded')
+            );
             if (isRetryable && attempt < maxRetries) {
                 const delay = baseDelayMs * Math.pow(2, attempt - 1);
+                if (deadlineAt !== null) {
+                    const remainingBeforeSleep = deadlineAt - Date.now();
+                    if (remainingBeforeSleep <= 0 || delay >= remainingBeforeSleep) {
+                        throw new AiTimeoutError('AI request retry budget insufficient for another attempt.', { aborted: true });
+                    }
+                }
                 console.log(`Gemini API transient failure (${status || 'error'}), retrying in ${delay}ms (attempt ${attempt}/${maxRetries})...`);
                 await new Promise(resolve => setTimeout(resolve, delay));
             } else {
@@ -61,24 +300,46 @@ async function withRetry(fn, maxRetries = 3, baseDelayMs = 2000) {
 }
 
 /**
- * Generates content using the primary Gemini model with automated fallback to secondary model on 404
+ * Generates content using the primary Gemini model with automated fallback to secondary model on 404,
+ * per-attempt abort/timeout bounds, and a capped overall retry budget.
  */
-async function generateAiContent(prompt, config = {}) {
+async function generateAiContent(prompt, config = {}, options = {}) {
     const generationConfig = {
         responseMimeType: "application/json",
         ...config
     };
 
+    const client = options._client || ai;
+    const attemptTimeoutMs = Number.isFinite(options.attemptTimeoutMs) && options.attemptTimeoutMs > 0
+        ? options.attemptTimeoutMs
+        : GEMINI_ATTEMPT_TIMEOUT_MS;
+    const totalTimeoutMs = Number.isFinite(options.totalTimeoutMs) && options.totalTimeoutMs > 0
+        ? options.totalTimeoutMs
+        : GEMINI_TOTAL_RETRY_BUDGET_MS;
+    const maxRetries = Number.isInteger(options.maxRetries) && options.maxRetries >= 1
+        ? options.maxRetries
+        : 3;
+    const baseDelayMs = Number.isFinite(options.baseDelayMs) && options.baseDelayMs >= 0
+        ? options.baseDelayMs
+        : 2000;
+    const deadlineAt = Date.now() + totalTimeoutMs;
+
     const runCall = async (modelName) => {
-        const model = ai.getGenerativeModel({ model: modelName, generationConfig });
-        return await withRetry(() => model.generateContent(prompt));
+        const model = client.getGenerativeModel({ model: modelName, generationConfig });
+        return await withRetry(
+            (requestOptions) => model.generateContent(prompt, requestOptions),
+            maxRetries,
+            baseDelayMs,
+            { attemptTimeoutMs, deadlineAt }
+        );
     };
 
     try {
         return await runCall(PRIMARY_MODEL);
     } catch (err) {
         const isNotFound = err && (err.status === 404 || err.message?.includes('not found') || err.message?.includes('NotFound'));
-        if (isNotFound && PRIMARY_MODEL !== FALLBACK_MODEL) {
+        const remainingMs = deadlineAt - Date.now();
+        if (isNotFound && PRIMARY_MODEL !== FALLBACK_MODEL && remainingMs > 0) {
             console.warn(`⚠️ Primary Gemini model (${PRIMARY_MODEL}) not found. Executing fallback with ${FALLBACK_MODEL}...`);
             return await runCall(FALLBACK_MODEL);
         }
@@ -92,7 +353,18 @@ async function invokeGeminiAi() {
 }
 
 
-async function generateInterviewReport({ resume, selfDescription, jobDescription }) {
+function attachAiStatusMeta(payload, isFallback) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return payload;
+    }
+    return {
+        ...payload,
+        isFallback: Boolean(isFallback),
+        aiStatus: isFallback ? 'fallback' : 'ai'
+    };
+}
+
+async function generateInterviewReport({ resume, selfDescription, jobDescription, _aiClient }) {
 
     const prompt = `Generate an interview report for a candidate with the following details:
 Resume: ${resume || 'No resume provided'}
@@ -138,7 +410,7 @@ Include at least 3 technical questions, 2 behavioral questions, 2-3 skill gaps, 
         let result;
         try {
             console.log("📤 Sending prompt to Gemini API...");
-            const response = await generateAiContent(prompt);
+            const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
 
             if (!response || !response.response) {
                 throw new Error("Invalid response from Gemini API");
@@ -175,7 +447,14 @@ Include at least 3 technical questions, 2 behavioral questions, 2-3 skill gaps, 
             // malformed output. Fall back to a deterministic, content-based report
             // so the user always gets a useful plan.
             console.warn("⚠️ Gemini interview generation failed, using fallback report:", aiErr?.message || 'Unknown error')
-            result = buildFallbackInterviewReport({ resume, selfDescription, jobDescription })
+            result = attachAiStatusMeta(
+                buildFallbackInterviewReport({ resume, selfDescription, jobDescription }),
+                true
+            );
+        }
+
+        if (result && result.isFallback !== true) {
+            result = attachAiStatusMeta(result, false);
         }
 
         console.log("✅ Successfully generated interview report")
@@ -349,13 +628,66 @@ async function configureIsolatedPdfPage(page, options = {}) {
     };
 }
 
+function runPuppeteerStepWithTimeout(promiseFactory, timeoutMs, stepLabel, onLateResolve = null) {
+    let opPromise;
+    try {
+        opPromise = Promise.resolve().then(() => promiseFactory());
+    } catch (syncErr) {
+        return Promise.reject(syncErr);
+    }
+
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(new PuppeteerTimeoutError(`${stepLabel} timed out after ${timeoutMs}ms.`));
+        }, Math.max(0, timeoutMs));
+
+        if (typeof timer.unref === 'function') {
+            timer.unref();
+        }
+
+        opPromise.then(
+            (res) => {
+                if (settled) {
+                    if (typeof onLateResolve === 'function') {
+                        Promise.resolve().then(() => onLateResolve(res)).catch(() => {});
+                    }
+                    return;
+                }
+                settled = true;
+                clearTimeout(timer);
+                resolve(res);
+            },
+            (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        );
+    });
+}
+
 async function generatePdfFromHtml(htmlContent, options = {}) {
+    const semaphore = options._semaphore || defaultPdfSemaphore;
+    const operationTimeoutMs = Number.isFinite(options.operationTimeoutMs) && options.operationTimeoutMs > 0
+        ? options.operationTimeoutMs
+        : PUPPETEER_OPERATION_TIMEOUT_MS;
+    const launchTimeoutMs = Number.isFinite(options.launchTimeoutMs) && options.launchTimeoutMs > 0
+        ? options.launchTimeoutMs
+        : operationTimeoutMs;
+
+    const slot = await semaphore.acquire();
     let browser = null;
+    let browserDisconnected = false;
     let page = null;
     let detachListeners = null;
+
     try {
         const fs = require('fs');
-        const isProduction = process.env.NODE_ENV === 'production'
+        const isProduction = process.env.NODE_ENV === 'production';
         const puppeteerClient = options._puppeteer || puppeteer;
 
         // Resolve a Chrome executable that actually exists on this machine.
@@ -371,29 +703,30 @@ async function generatePdfFromHtml(htmlContent, options = {}) {
             process.env.PUPPETEER_CACHE
                 ? `${process.env.PUPPETEER_CACHE}/chrome`
                 : null,
-        ].filter(Boolean)
+        ].filter(Boolean);
 
-        let executablePath
+        let executablePath;
         if (!options._puppeteer) {
             for (const p of candidatePaths) {
                 try {
-                    if (fs.existsSync(p)) { executablePath = p; break }
+                    if (fs.existsSync(p)) { executablePath = p; break; }
                 } catch (_) { /* ignore */ }
             }
         }
 
         const launchOptions = {
             headless: true,
+            timeout: launchTimeoutMs,
             args: [
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
                 '--disable-gpu',
             ],
-        }
+        };
         if (executablePath) {
-            launchOptions.executablePath = executablePath
-            console.log(`🧭 Using Chrome at: ${executablePath}`)
+            launchOptions.executablePath = executablePath;
+            console.log(`🧭 Using Chrome at: ${executablePath}`);
         } else if (isProduction && !options._puppeteer) {
             // No Chrome found in production — fail loud with a helpful message
             // rather than letting puppeteer try (and time out) to download one.
@@ -401,37 +734,90 @@ async function generatePdfFromHtml(htmlContent, options = {}) {
                 'Chrome not found. Set PUPPETEER_EXECUTABLE_PATH or install Chrome ' +
                 'via the Render Puppeteer buildpack ' +
                 '(https://github.com/Snailedlt/puppeteer-buildpack).'
-            )
+            );
         }
 
-        browser = await puppeteerClient.launch(launchOptions)
-        page = await browser.newPage()
-        detachListeners = await configureIsolatedPdfPage(page, options)
-        await page.setContent(htmlContent, { waitUntil: "networkidle0" })
+        browser = await runPuppeteerStepWithTimeout(
+            () => puppeteerClient.launch(launchOptions),
+            launchTimeoutMs,
+            'Puppeteer browser launch',
+            (lateBrowser) => lateBrowser && typeof lateBrowser.close === 'function' ? lateBrowser.close() : undefined
+        );
 
-        const pdfBuffer = await page.pdf({
-            format: "A4", margin: {
-                top: "20mm",
-                bottom: "20mm",
-                left: "15mm",
-                right: "15mm",
-            }
-        })
+        if (browser && typeof browser.on === 'function') {
+            browser.on('disconnected', () => {
+                browserDisconnected = true;
+            });
+        }
 
-        return Buffer.from(pdfBuffer)
+        page = await runPuppeteerStepWithTimeout(
+            async () => {
+                const newPage = await browser.newPage();
+                if (typeof newPage.setDefaultTimeout === 'function') {
+                    newPage.setDefaultTimeout(operationTimeoutMs);
+                }
+                if (typeof newPage.setDefaultNavigationTimeout === 'function') {
+                    newPage.setDefaultNavigationTimeout(operationTimeoutMs);
+                }
+                detachListeners = await configureIsolatedPdfPage(newPage, options);
+                return newPage;
+            },
+            operationTimeoutMs,
+            'Puppeteer page setup',
+            (latePage) => latePage && typeof latePage.close === 'function' ? latePage.close() : undefined
+        );
+
+        await runPuppeteerStepWithTimeout(
+            () => page.setContent(htmlContent, { waitUntil: "networkidle0", timeout: operationTimeoutMs }),
+            operationTimeoutMs,
+            'Puppeteer page.setContent'
+        );
+
+        const pdfBuffer = await runPuppeteerStepWithTimeout(
+            () => page.pdf({
+                format: "A4",
+                timeout: operationTimeoutMs,
+                margin: {
+                    top: "20mm",
+                    bottom: "20mm",
+                    left: "15mm",
+                    right: "15mm",
+                }
+            }),
+            operationTimeoutMs,
+            'Puppeteer page.pdf'
+        );
+
+        return Buffer.from(pdfBuffer);
     } catch (error) {
         console.error("Error generating PDF:", error.message);
         throw new Error(`Failed to generate PDF: ${error.message}`);
     } finally {
         if (typeof detachListeners === 'function') {
-            try { detachListeners() } catch (_) { /* ignore */ }
+            try { detachListeners(); } catch (_) { /* ignore */ }
         }
         if (page) {
-            try { await page.close() } catch (_) { /* ignore */ }
+            try {
+                const alreadyClosed = typeof page.isClosed === 'function' ? page.isClosed() : false;
+                if (!alreadyClosed) {
+                    await page.close();
+                }
+            } catch (pageCloseErr) {
+                console.warn("Puppeteer page close error (suppressed):", pageCloseErr?.message || pageCloseErr);
+            }
         }
         if (browser) {
-            try { await browser.close() } catch (_) { /* ignore */ }
+            try {
+                const stillConnected = browserDisconnected ? false : (typeof browser.connected === 'boolean' ? browser.connected : true);
+                if (stillConnected) {
+                    await browser.close();
+                }
+            } catch (browserCloseErr) {
+                console.warn("Puppeteer browser close error (suppressed):", browserCloseErr?.message || browserCloseErr);
+            }
         }
+        // Release semaphore strictly AFTER page/browser cleanup completes.
+        slot.release();
     }
 }
 
@@ -894,22 +1280,28 @@ Return ONLY a valid JSON object (no markdown formatting, no codeblock backticks,
     return validateAndGroundResumeData(resumeData, { resume, selfDescription, authenticatedUser })
 }
 
-async function generateResumePdf({ resume, selfDescription, jobDescription, authenticatedUser }) {
+async function generateResumePdf({ resume, selfDescription, jobDescription, authenticatedUser, _pdfOptions, _structuredResumeData }) {
     try {
-        const resumeData = await getStructuredResumeData({ resume, selfDescription, jobDescription, authenticatedUser })
+        const resumeData = _structuredResumeData || await getStructuredResumeData({ resume, selfDescription, jobDescription, authenticatedUser })
         const html = renderResumeHtml(resumeData)
-        // Try Puppeteer first (nicer layout). If Chrome is missing or Puppeteer
-        // fails for any reason, fall back to a pure-Node PDF generator so the
-        // user always gets a downloadable file — even on hosts without Chrome.
+        // Try Puppeteer first (nicer layout). If Chrome is missing or an ordinary
+        // rendering failure occurs, fall back to a pure-Node PDF generator — EXCEPT
+        // explicit HTTP 503 concurrency/overload errors which must propagate.
         let pdfBuffer
         try {
-            pdfBuffer = await generatePdfFromHtml(html)
+            pdfBuffer = await generatePdfFromHtml(html, _pdfOptions)
         } catch (puppeteerErr) {
+            if (isServiceUnavailablePdfError(puppeteerErr)) {
+                throw puppeteerErr
+            }
             console.warn("⚠️ Puppeteer PDF generation failed, using pure-Node fallback:", puppeteerErr.message)
             pdfBuffer = generateSimplePdfFromResumeData(resumeData)
         }
         return pdfBuffer
     } catch (error) {
+        if (isServiceUnavailablePdfError(error)) {
+            throw error
+        }
         console.error("Error in generateResumePdf:", error.message)
         throw new Error(`Failed to generate resume PDF: ${error.message}`)
     }
@@ -1842,7 +2234,7 @@ function calculateAtsScore({ resumeData, jobDescription = '' }) {
  * Evaluates a spoken/written answer during an AI Voice Mock Interview session.
  * Tailored to specific interviewer personas with dynamic follow-up questioning.
  */
-async function evaluateMockAnswer({ persona = 'bar_raiser', question, answer, history = [], targetRole = '' }) {
+async function evaluateMockAnswer({ persona = 'bar_raiser', question, answer, history = [], targetRole = '', _aiClient }) {
     const cleanRole = String(targetRole || '').trim();
     const personaDescriptions = {
         bar_raiser: "A strict FAANG Principal Bar Raiser. You demand deep technical precision, architectural trade-offs, edge-case analysis, and quantifiable business impact. You are respectful but relentless.",
@@ -1875,11 +2267,11 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const response = await generateAiContent(prompt);
+        const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
-            return {
+            return attachAiStatusMeta({
                 score: typeof parsed.score === 'number' ? parsed.score : 80,
                 verdict: parsed.verdict || "Solid Technical Response",
                 strengths: Array.isArray(parsed.strengths) ? parsed.strengths : ["Clear high-level explanation"],
@@ -1887,14 +2279,14 @@ Respond ONLY with a valid JSON object matching this schema:
                 deliveryInsight: parsed.deliveryInsight || "Good direct answer; maintain steady pacing.",
                 interviewerReaction: parsed.interviewerReaction || "The interviewer notes down your points thoughtfully.",
                 followUpQuestion: parsed.followUpQuestion || "How would your design scale if traffic suddenly increased 10x?"
-            };
+            }, false);
         }
     } catch (err) {
         console.error("Gemini evaluateMockAnswer error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback if AI is rate-limited
-    return {
+    return attachAiStatusMeta({
         score: Math.min(92, Math.max(72, Math.round(75 + (answer.length > 150 ? 12 : 5)))),
         verdict: answer.length > 200 ? "Detailed Technical Overview" : "Concise Response",
         strengths: [
@@ -1908,14 +2300,14 @@ Respond ONLY with a valid JSON object matching this schema:
         deliveryInsight: "Good structured communication. Keep your tone assertive.",
         interviewerReaction: "The interviewer nods and moves to test your system resilience.",
         followUpQuestion: "Could you walk me through the edge cases and how you would monitor failure in production?"
-    };
+    }, true);
 }
 
 /**
  * Grades a behavioral interview response using the STAR method framework
  * (Situation, Task, Action, Result) and Google XYZ formula rewriter.
  */
-async function gradeStarAnswer({ question, answer, targetRole = '' }) {
+async function gradeStarAnswer({ question, answer, targetRole = '', _aiClient }) {
     const cleanRole = String(targetRole || '').trim();
     // Count "I" vs "We" occurrences locally for ownership telemetry
     const iMatches = (answer.match(/\b(I|my|mine|myself)\b/gi) || []).length;
@@ -1972,11 +2364,11 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const response = await generateAiContent(prompt);
+        const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
-            return {
+            return attachAiStatusMeta({
                 totalScore: typeof parsed.totalScore === 'number' ? parsed.totalScore : 82,
                     starBreakdown: parsed.starBreakdown || {
                         situation: { percentage: 15, text: "Context provided", assessment: "Balanced setup." },
@@ -1996,14 +2388,14 @@ Respond ONLY with a valid JSON object matching this schema:
                         "Keep Situation under 20 seconds so you spend more time on Action.",
                         "Always conclude with concrete numbers or business impact."
                     ]
-                };
+                }, false);
             }
         } catch (err) {
         console.error("Gemini gradeStarAnswer error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback
-    return {
+    return attachAiStatusMeta({
         totalScore: Math.min(90, Math.max(70, Math.round(75 + (answer.length > 180 ? 10 : 0)))),
         starBreakdown: {
             situation: { percentage: 18, text: "Background scenario described", assessment: "Adequate context, avoid over-explaining the backstory." },
@@ -2023,7 +2415,7 @@ Respond ONLY with a valid JSON object matching this schema:
             "Ensure the Action section comprises at least 50% of your total answer duration.",
             "Always state the final quantifiable metric in the Result."
         ]
-    };
+    }, true);
 }
 
 function normalizeCounterOfferSubject(subject, cleanRole, signOffName) {
@@ -2069,7 +2461,8 @@ async function simulateSalaryNegotiation({
     currentOffer = {},
     userMessage = '',
     history = [],
-    candidateName = ''
+    candidateName = '',
+    _aiClient
 }) {
     const activeCurrency = normalizeOfferCurrency(currency, 'USD') || 'USD';
     const currencyMeta = CURRENCY_META[activeCurrency];
@@ -2165,7 +2558,7 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const response = await generateAiContent(prompt);
+        const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
@@ -2195,7 +2588,7 @@ Respond ONLY with a valid JSON object matching this schema:
                     signOffName
                 );
             }
-            return parsed;
+            return attachAiStatusMeta(parsed, false);
         }
     } catch (err) {
         console.error("Gemini simulateSalaryNegotiation error:", err?.message || 'Unknown error');
@@ -2210,7 +2603,7 @@ Respond ONLY with a valid JSON object matching this schema:
         ? `${formattedRecurring} (${compactRecurring})`
         : `${formattedRecurring} annually`;
 
-    return {
+    return attachAiStatusMeta({
         marketBenchmark: {
             currency: activeCurrency,
             p25: Math.round(estP50 * 0.85),
@@ -2238,14 +2631,14 @@ Respond ONLY with a valid JSON object matching this schema:
             "Focus first on fixed annual base salary since percentage performance bonuses and future raises compound from base.",
             "Keep one-time joining bonus separate from recurring annual compensation and clarify any clawback or repayment period in writing."
         ]
-    };
+    }, true);
 }
 
 /**
  * Generates an executive-level Company Insider & Culture DNA Dossier,
  * detailing the interview loop stages, architecture culture, and killer reverse-questions.
  */
-async function getCompanyIntelligence({ companyName = '', role = '' }) {
+async function getCompanyIntelligence({ companyName = '', role = '', _aiClient }) {
     const cleanCompany = String(companyName || '').trim();
     const cleanRole = String(role || '').trim();
     if (!cleanCompany || !cleanRole) {
@@ -2327,18 +2720,18 @@ Respond ONLY with a valid JSON object matching this schema:
 }`;
 
     try {
-        const response = await generateAiContent(prompt);
+        const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
-            return parsed;
+            return attachAiStatusMeta(parsed, false);
         }
     } catch (err) {
         console.error("Gemini getCompanyIntelligence error:", err?.message || 'Unknown error');
     }
 
     // High-quality deterministic fallback
-    return {
+    return attachAiStatusMeta({
         companyName: cleanCompany,
         role: cleanRole,
         overview: `${cleanCompany} is renowned for high engineering standards, distributed systems scale, and a disciplined engineering culture.`,
@@ -2372,7 +2765,44 @@ Respond ONLY with a valid JSON object matching this schema:
             "Be transparent about architectural trade-offs; interviewers look for candidates who acknowledge alternative solutions.",
             "Write production-grade code with error handling rather than theoretical pseudo-code."
         ]
-    };
+    }, true);
+}
+
+function hasSubstantivePortfolioText(rawText, { minLength = 15, isCode = false } = {}) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return false;
+
+    // Strip embedded URLs and long repeated punctuation runs before measuring substance
+    // so URL-only text or punctuation spam cannot satisfy evidence length checks.
+    const withoutUrls = trimmed.replace(/https?:\/\/\S+/gi, ' ');
+    const withoutRepeatedPunct = withoutUrls.replace(/([^\p{L}\p{N}\s])\1{3,}/gu, ' ');
+    const compact = withoutRepeatedPunct.replace(/\s+/g, ' ').trim();
+
+    if (compact.length < minLength) {
+        return false;
+    }
+
+    const letters = compact.match(/\p{L}/gu) || [];
+    const alnum = compact.match(/[\p{L}\p{N}]/gu) || [];
+    const minLetters = isCode ? 2 : 6;
+    const minAlnum = isCode ? 4 : 8;
+
+    if (letters.length < minLetters || alnum.length < minAlnum) {
+        return false;
+    }
+
+    const uniqueAlnum = new Set(alnum.map((ch) => ch.toLowerCase()));
+    if (uniqueAlnum.size < 3) {
+        return false;
+    }
+
+    const words = compact.toLowerCase().match(/[\p{L}\p{N}_]+/gu) || [];
+    const uniqueWords = new Set(words);
+    if (words.length >= 4 && uniqueWords.size <= 2 && uniqueWords.size / words.length < 0.4) {
+        return false;
+    }
+
+    return true;
 }
 
 function validatePortfolioSubmission({ repoUrl = '', codeSnippet = '', projectDescription = '', targetRole = '' } = {}) {
@@ -2409,11 +2839,12 @@ function validatePortfolioSubmission({ repoUrl = '', codeSnippet = '', projectDe
         }
     }
 
-    const hasEvidence = Boolean(cleanRepoUrl) || cleanProjectDescription.length >= 15 || cleanCodeSnippet.length >= 20;
-    if (!hasEvidence) {
+    const hasValidDescription = hasSubstantivePortfolioText(cleanProjectDescription, { minLength: 15, isCode: false });
+    const hasValidCode = hasSubstantivePortfolioText(cleanCodeSnippet, { minLength: 20, isCode: true });
+    if (!hasValidDescription && !hasValidCode) {
         return {
             valid: false,
-            message: 'Insufficient portfolio evidence. Provide a valid repository URL, a substantive project description (at least 15 characters), or a code snippet (at least 20 characters).'
+            message: 'Insufficient portfolio evidence. Provide a meaningful project description (at least 15 characters) or a substantive code snippet (at least 20 characters). Repository URLs and repetitive filler do not substitute for evidence.'
         };
     }
 
@@ -2498,14 +2929,14 @@ You scrutinize code quality, architectural maturity, trade-offs, and failure mod
 
 Candidate Project Submission:
 - Target Role: "${validation.cleanRole}"
-- GitHub / Portfolio URL: "${validation.cleanRepoUrl || 'Not provided'}"
-- Project Architecture & Description: "${validation.cleanProjectDescription || 'Not provided — evaluate strictly from supplied code/repository details without inventing features.'}"
+- Supplementary GitHub / Project URL (NOT fetched or inspected — treat as unverified reference link only): "${validation.cleanRepoUrl || 'Not provided'}"
+- Project Architecture & Description: "${validation.cleanProjectDescription || 'Not provided — evaluate strictly from the supplied code snippet without claiming repository inspection or inventing features.'}"
 - Code Snippet / Key Implementation:
 \`\`\`
-${validation.cleanCodeSnippet ? validation.cleanCodeSnippet.slice(0, 3000) : '// No snippet provided — evaluate strictly from supplied description/repository details.'}
+${validation.cleanCodeSnippet ? validation.cleanCodeSnippet.slice(0, 3000) : '// No snippet provided — evaluate strictly from supplied architecture description without claiming source-code verification or inventing features.'}
 \`\`\`
 
-Evaluate with deep technical rigor. Do NOT give shallow praise or invent unverified code. Give practical, high-value staff-level critique.
+Evaluate with deep technical rigor using ONLY the candidate-supplied description and/or code snippet above. Do NOT claim to have fetched, cloned, or verified the repository URL, and do NOT invent unverified code or features. Give practical, high-value staff-level critique.
 
 Return ONLY a JSON object with this exact structure:
 {
@@ -2595,7 +3026,7 @@ Return ONLY a JSON object with this exact structure:
  * Feature 6: 1-Click High-Converting Networking & Referral Engine (3-Tier Outreach Hooks)
  * Generates tailored cold-outreach messages based on psychological triggers for Peers, Managers, and Recruiters.
  */
-async function generateReferralOutreach({ candidateBackground = "", targetCompany = "", targetRole = "", recipientType = "all", hookDetails = "" }) {
+async function generateReferralOutreach({ candidateBackground = "", targetCompany = "", targetRole = "", recipientType = "all", hookDetails = "", _aiClient }) {
     const cleanBg = String(candidateBackground || '').trim();
     const cleanCompany = String(targetCompany || '').trim();
     const cleanRole = String(targetRole || '').trim();
@@ -2674,11 +3105,11 @@ Return ONLY a JSON object with this exact structure:
 }`;
 
     try {
-        const response = await generateAiContent(prompt);
+        const response = await generateAiContent(prompt, {}, _aiClient ? { _client: _aiClient } : {});
         const text = response?.response?.text();
         const parsed = parseAiJsonResponse(text);
         if (parsed) {
-            return parsed;
+            return attachAiStatusMeta(parsed, false);
         }
     } catch (err) {
         console.error("Gemini generateReferralOutreach error:", err?.message || 'Unknown error');
@@ -2694,7 +3125,7 @@ Return ONLY a JSON object with this exact structure:
     const countWords = (s) => String(s || '').trim().split(/\s+/).filter(Boolean).length;
 
     // Grounded deterministic fallback (zero fabricated metrics)
-    return {
+    return attachAiStatusMeta({
         strategyOverview: {
             targetCompany: cleanCompany,
             targetRole: cleanRole,
@@ -2746,7 +3177,7 @@ Return ONLY a JSON object with this exact structure:
                 "Never invent unverified metrics or paste a giant resume block on message #1."
             ]
         }
-    };
+    }, true);
 }
 
 module.exports = {
@@ -2754,6 +3185,7 @@ module.exports = {
     isAllowedPdfRequest,
     configureIsolatedPdfPage,
     generatePdfFromHtml,
+    generateAiContent,
     generateInterviewReport,
     invokeGeminiAi,
     generateResumePdf,
@@ -2779,4 +3211,16 @@ module.exports = {
     generateReferralOutreach,
     parseAiJsonResponse,
     withRetry,
+    createConcurrencySemaphore,
+    defaultPdfSemaphore,
+    AiTimeoutError,
+    PdfServiceBusyError,
+    PuppeteerTimeoutError,
+    GEMINI_ATTEMPT_TIMEOUT_MS,
+    GEMINI_TOTAL_RETRY_BUDGET_MS,
+    PUPPETEER_OPERATION_TIMEOUT_MS,
+    PDF_SEMAPHORE_MAX_CONCURRENT,
+    PDF_SEMAPHORE_QUEUE_TIMEOUT_MS,
+    PDF_SEMAPHORE_MAX_QUEUE_SIZE,
+    PDF_RETRY_AFTER_SECONDS,
 };

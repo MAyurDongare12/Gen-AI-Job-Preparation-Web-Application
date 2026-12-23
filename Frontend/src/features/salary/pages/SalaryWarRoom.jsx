@@ -1,6 +1,7 @@
 import React, { useState, useId, useRef, useEffect, useCallback } from 'react';
 import { simulateSalaryNegotiationApi } from '../../interview/services/interview.api';
 import { useAuth } from '../../auth/hooks/useAuth';
+import FallbackNotice from '../../../components/FallbackNotice';
 import { buildSalaryNegotiationPayload } from '../utils/salaryPayload';
 import {
     CURRENCY_CONFIG,
@@ -578,6 +579,7 @@ export default function SalaryWarRoom() {
                 <div className="results-column">
                     {simulationData ? (
                         <>
+                            <FallbackNotice data={simulationData} feature="salary" />
                             {resultCurrency !== currency && (
                                 <div className="currency-mismatch-banner" role="status">
                                     Active results below reflect your previous <strong>{resultCurrency}</strong> simulation. Click <strong>Simulate Counter &amp; Reference Range</strong> to regenerate in <strong>{currency}</strong>.

@@ -12,6 +12,7 @@ const userModel = require('../src/models/user.model');
 const tokenBlacklistModel = require('../src/models/blacklist.model');
 const interviewReportModel = require('../src/models/interviewReport.model');
 
+const aiService = require('../src/services/ai.service');
 const {
     validateAndGroundResumeData,
     renderResumeHtml,
@@ -23,7 +24,7 @@ const {
     normalizePortfolioAuditResult,
     getCompanyIntelligence,
     generateReferralOutreach
-} = require('../src/services/ai.service');
+} = aiService;
 
 const {
     getInterviewReportByIdController,
@@ -35,7 +36,10 @@ const {
     gradeStarAnswerController,
     getCompanyIntelligenceController,
     auditPortfolioController,
-    generateReferralOutreachController
+    generateReferralOutreachController,
+    MAX_JOB_DESCRIPTION_LENGTH,
+    MAX_SELF_DESCRIPTION_LENGTH,
+    MAX_REPORT_LIMIT
 } = require('../src/controllers/interview.controller');
 
 const {
@@ -474,6 +478,422 @@ describe('Phase 1.4 Security & Data Integrity Hardening Suite', () => {
             // Confirm direct service calls require explicit company/role instead of defaulting to Google / Software Engineer
             await assert.rejects(() => getCompanyIntelligence({ companyName: 'Stripe', role: '  ' }), /required/i);
             await assert.rejects(() => generateReferralOutreach({ targetCompany: 'Stripe', targetRole: '' }), /required/i);
+        });
+    });
+
+    describe('Phase 2.65 Step 2A: Report Creation Whitelist, Ownership Protection & Validation', () => {
+        const makeValidAiReport = (overrides = {}) => ({
+            title: 'Senior Distributed Systems Engineer',
+            matchScore: 84,
+            technicalQuestions: [
+                {
+                    question: 'How do you prevent double-processing in an idempotent queue consumer?',
+                    intention: 'Test distributed state and deduplication rigor.',
+                    answer: 'Use transactional outbox + unique idempotency key constraints.'
+                }
+            ],
+            behavioralQuestions: [
+                {
+                    question: 'Describe an outage postmortem you led.',
+                    intention: 'Assess blameless ownership and follow-through.',
+                    answer: 'Quantified blast radius, mitigated fast, and automated guardrails.'
+                }
+            ],
+            skillGaps: [
+                { skill: 'Kafka partitioning', severity: 'medium' }
+            ],
+            preparationPlan: [
+                { day: 1, focus: 'Concurrency & Transactions', tasks: ['Review isolation levels'] }
+            ],
+            ...overrides
+        });
+
+        it('prevents hostile AI output from overwriting user, _id, createdAt, resume, selfDescription, jobDescription, or extra fields', async (t) => {
+            const prevSecret = process.env.JWT_SECRET;
+            process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_step2_secret_key_at_least_32_characters';
+            const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+            Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+
+            const authenticatedUserId = new mongoose.Types.ObjectId().toString();
+            const attackerUserId = new mongoose.Types.ObjectId().toString();
+            const forgedReportId = new mongoose.Types.ObjectId().toString();
+            const forgedTimestamp = new Date('2000-01-01T00:00:00.000Z');
+
+            let persistedPayload = null;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => null);
+            t.mock.method(aiService, 'generateInterviewReport', async () => makeValidAiReport({
+                user: attackerUserId,
+                _id: forgedReportId,
+                createdAt: forgedTimestamp,
+                updatedAt: forgedTimestamp,
+                __v: 99,
+                resume: 'ATTACKER_FAKE_RESUME',
+                selfDescription: 'ATTACKER_FAKE_SELF_DESC',
+                jobDescription: 'ATTACKER_FAKE_JD',
+                isAdmin: true,
+                arbitraryField: 'should_not_persist',
+                skillGaps: [
+                    { skill: 'Kafka', severity: 'HIGH', _id: 'evil', extra: 'x' }
+                ],
+                technicalQuestions: [
+                    { question: 'Q1', intention: 'I1', answer: 'A1', _id: 'bad_id', injected: 'drop' }
+                ]
+            }));
+            t.mock.method(interviewReportModel, 'create', async (doc) => {
+                persistedPayload = doc;
+                return new interviewReportModel(doc);
+            });
+
+            const token = jwt.sign({ id: authenticatedUserId, username: 'cand' }, getJwtSecret(), {
+                expiresIn: '1h',
+                algorithm: 'HS256'
+            });
+
+            try {
+                const res = await request(app)
+                    .post('/api/interview')
+                    .set('Origin', 'https://careerrai.vercel.app')
+                    .set('X-Requested-With', 'XMLHttpRequest')
+                    .set('Cookie', `token=${token}`)
+                    .field('jobDescription', 'Senior Backend Engineer working on Go and PostgreSQL.')
+                    .field('selfDescription', '6 years building high-throughput billing APIs.');
+
+                assert.equal(res.status, 201);
+                assert.ok(persistedPayload, 'Expected interviewReportModel.create payload to be captured');
+                assert.equal(String(persistedPayload.user), authenticatedUserId);
+                assert.notEqual(String(persistedPayload.user), attackerUserId);
+                assert.equal(persistedPayload._id, undefined);
+                assert.equal(persistedPayload.createdAt, undefined);
+                assert.equal(persistedPayload.updatedAt, undefined);
+                assert.equal(persistedPayload.__v, undefined);
+                assert.equal(persistedPayload.isAdmin, undefined);
+                assert.equal(persistedPayload.arbitraryField, undefined);
+                assert.equal(persistedPayload.resume, 'No resume provided.');
+                assert.equal(persistedPayload.selfDescription, '6 years building high-throughput billing APIs.');
+                assert.equal(persistedPayload.jobDescription, 'Senior Backend Engineer working on Go and PostgreSQL.');
+                assert.equal(persistedPayload.skillGaps[0].severity, 'high');
+                assert.deepEqual(Object.keys(persistedPayload.skillGaps[0]), ['skill', 'severity']);
+                assert.deepEqual(Object.keys(persistedPayload.technicalQuestions[0]), ['question', 'intention', 'answer']);
+
+                const schemaValidationErr = new interviewReportModel(persistedPayload).validateSync();
+                assert.equal(schemaValidationErr, undefined);
+            } finally {
+                if (prevSecret === undefined) delete process.env.JWT_SECRET;
+                else process.env.JWT_SECRET = prevSecret;
+                if (origReadyDesc) Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+                else delete mongoose.connection.readyState;
+            }
+        });
+
+        it('rejects invalid matchScore values, malformed question structures, and unsupported severity enums with controlled validation errors (never 500)', async (t) => {
+            const prevSecret = process.env.JWT_SECRET;
+            process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_step2_secret_key_at_least_32_characters';
+            const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+            Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+
+            let createCalls = 0;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => null);
+            t.mock.method(interviewReportModel, 'create', async (doc) => {
+                createCalls += 1;
+                return doc;
+            });
+
+            const validUserId = new mongoose.Types.ObjectId().toString();
+            const token = jwt.sign({ id: validUserId }, getJwtSecret(), { expiresIn: '1h', algorithm: 'HS256' });
+
+            const invalidPayloads = [
+                null,
+                makeValidAiReport({ matchScore: -1 }),
+                makeValidAiReport({ matchScore: 101 }),
+                makeValidAiReport({ matchScore: '85' }),
+                makeValidAiReport({ matchScore: Number.NaN }),
+                makeValidAiReport({ matchScore: Number.POSITIVE_INFINITY }),
+                makeValidAiReport({ matchScore: { score: 80 } }),
+                makeValidAiReport({ matchScore: [80] }),
+                makeValidAiReport({ technicalQuestions: 'not-an-array' }),
+                makeValidAiReport({ technicalQuestions: [{ question: 'Missing intention and answer' }] }),
+                makeValidAiReport({ behavioralQuestions: [] }),
+                makeValidAiReport({ skillGaps: [{ skill: 'Docker', severity: 'critical' }] }),
+                makeValidAiReport({ preparationPlan: [{ day: 0, focus: 'Invalid day', tasks: ['Task'] }] })
+            ];
+
+            try {
+                for (const badAiPayload of invalidPayloads) {
+                    t.mock.method(aiService, 'generateInterviewReport', async () => badAiPayload);
+                    const res = await request(app)
+                        .post('/api/interview')
+                        .set('Origin', 'https://careerrai.vercel.app')
+                        .set('X-Requested-With', 'XMLHttpRequest')
+                        .set('Cookie', `token=${token}`)
+                        .field('jobDescription', 'Backend Engineer')
+                        .field('selfDescription', 'Built Node.js APIs.');
+
+                    assert.equal(res.status, 422, `Expected HTTP 422 for payload: ${JSON.stringify(badAiPayload)}`);
+                    assert.ok(res.status < 500);
+                    assert.match(res.body.message, /Generated (interview )?report/i);
+                }
+                assert.equal(createCalls, 0);
+
+                // Mixed valid + malformed entries preserve valid items and drop unsupported severity cleanly without 500
+                t.mock.method(aiService, 'generateInterviewReport', async () => makeValidAiReport({
+                    matchScore: 0,
+                    technicalQuestions: [
+                        null,
+                        { question: 'Incomplete' },
+                        { question: 'Valid Q', intention: 'Check core skill', answer: 'Clear answer' }
+                    ],
+                    skillGaps: [
+                        { skill: 'Unsupported', severity: 'critical' },
+                        { skill: 'System Design', severity: 'LOW' }
+                    ]
+                }));
+                const mixedOkRes = await request(app)
+                    .post('/api/interview')
+                    .set('Origin', 'https://careerrai.vercel.app')
+                    .set('X-Requested-With', 'XMLHttpRequest')
+                    .set('Cookie', `token=${token}`)
+                    .field('jobDescription', 'Backend Engineer')
+                    .field('selfDescription', 'Built Node.js APIs.');
+
+                assert.equal(mixedOkRes.status, 201);
+                assert.equal(mixedOkRes.body.interviewReport.matchScore, 0);
+                assert.equal(mixedOkRes.body.interviewReport.technicalQuestions.length, 1);
+                assert.deepEqual(mixedOkRes.body.interviewReport.skillGaps, [{ skill: 'System Design', severity: 'low' }]);
+            } finally {
+                if (prevSecret === undefined) delete process.env.JWT_SECRET;
+                else process.env.JWT_SECRET = prevSecret;
+                if (origReadyDesc) Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+                else delete mongoose.connection.readyState;
+            }
+        });
+
+        it('rejects oversized jobDescription and selfDescription with 400 without truncating valid inputs', async (t) => {
+            const prevSecret = process.env.JWT_SECRET;
+            process.env.JWT_SECRET = process.env.JWT_SECRET || 'test_step2_secret_key_at_least_32_characters';
+            const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+            Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+
+            let aiCalls = 0;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => null);
+            t.mock.method(aiService, 'generateInterviewReport', async () => {
+                aiCalls += 1;
+                return makeValidAiReport();
+            });
+            t.mock.method(interviewReportModel, 'create', async (doc) => doc);
+
+            const validUserId = new mongoose.Types.ObjectId().toString();
+            const token = jwt.sign({ id: validUserId }, getJwtSecret(), { expiresIn: '1h', algorithm: 'HS256' });
+
+            try {
+                const tooLongJdRes = await request(app)
+                    .post('/api/interview')
+                    .set('Origin', 'https://careerrai.vercel.app')
+                    .set('X-Requested-With', 'XMLHttpRequest')
+                    .set('Cookie', `token=${token}`)
+                    .field('jobDescription', 'x'.repeat(MAX_JOB_DESCRIPTION_LENGTH + 1))
+                    .field('selfDescription', 'Node.js engineer');
+                assert.equal(tooLongJdRes.status, 400);
+                assert.match(tooLongJdRes.body.message, /Job description exceeds/i);
+
+                const tooLongSdRes = await request(app)
+                    .post('/api/interview')
+                    .set('Origin', 'https://careerrai.vercel.app')
+                    .set('X-Requested-With', 'XMLHttpRequest')
+                    .set('Cookie', `token=${token}`)
+                    .field('jobDescription', 'Backend engineer')
+                    .field('selfDescription', 'y'.repeat(MAX_SELF_DESCRIPTION_LENGTH + 1));
+                assert.equal(tooLongSdRes.status, 400);
+                assert.match(tooLongSdRes.body.message, /Self description exceeds/i);
+                assert.equal(aiCalls, 0);
+
+                // Boundary length preserves exact input without silent truncation
+                const exactJd = 'z'.repeat(MAX_JOB_DESCRIPTION_LENGTH);
+                const exactSd = 'w'.repeat(MAX_SELF_DESCRIPTION_LENGTH);
+                const okBoundaryRes = await request(app)
+                    .post('/api/interview')
+                    .set('Origin', 'https://careerrai.vercel.app')
+                    .set('X-Requested-With', 'XMLHttpRequest')
+                    .set('Cookie', `token=${token}`)
+                    .field('jobDescription', exactJd)
+                    .field('selfDescription', exactSd);
+                assert.equal(okBoundaryRes.status, 201);
+                assert.equal(okBoundaryRes.body.interviewReport.jobDescription.length, MAX_JOB_DESCRIPTION_LENGTH);
+                assert.equal(okBoundaryRes.body.interviewReport.selfDescription.length, MAX_SELF_DESCRIPTION_LENGTH);
+                assert.equal(aiCalls, 1);
+            } finally {
+                if (prevSecret === undefined) delete process.env.JWT_SECRET;
+                else process.env.JWT_SECRET = prevSecret;
+                if (origReadyDesc) Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+                else delete mongoose.connection.readyState;
+            }
+        });
+    });
+
+    describe('Phase 2.65 Step 2B: InterviewReport Schema Integrity & Compound Index', () => {
+        it('enforces user as required and declares a single non-unique { user: 1, createdAt: -1 } index', () => {
+            const schema = interviewReportModel.schema;
+            const userPath = schema.path('user');
+            assert.equal(userPath.isRequired, true);
+
+            const missingUserDoc = new interviewReportModel({
+                jobDescription: 'Staff Engineer role',
+                title: 'Staff Engineer'
+            });
+            const missingUserErr = missingUserDoc.validateSync();
+            assert.ok(missingUserErr?.errors?.user, 'Expected Mongoose ValidationError when user is omitted');
+
+            const validDoc = new interviewReportModel({
+                user: new mongoose.Types.ObjectId(),
+                jobDescription: 'Staff Engineer role',
+                title: 'Staff Engineer',
+                matchScore: 90,
+                technicalQuestions: [{ question: 'Q', intention: 'I', answer: 'A' }],
+                behavioralQuestions: [{ question: 'BQ', intention: 'BI', answer: 'BA' }],
+                skillGaps: [{ skill: 'Redis', severity: 'low' }],
+                preparationPlan: [{ day: 1, focus: 'Core', tasks: ['Practice'] }]
+            });
+            assert.equal(validDoc.validateSync(), undefined);
+
+            const indexes = schema.indexes();
+            const compoundMatches = indexes.filter(
+                ([fields]) => fields.user === 1 && fields.createdAt === -1 && Object.keys(fields).length === 2
+            );
+            assert.equal(compoundMatches.length, 1, 'Expected exactly one { user: 1, createdAt: -1 } index');
+            const [, compoundOpts] = compoundMatches[0];
+            assert.ok(!compoundOpts.unique, 'Compound index must be non-unique');
+
+            const duplicateUserOnly = indexes.filter(([fields]) => fields.user === 1 && Object.keys(fields).length === 1);
+            assert.equal(duplicateUserOnly.length, 0);
+        });
+    });
+
+    describe('Phase 2.65 Step 2C: Bounded Report Pagination', () => {
+        function setupPaginationMocks(t, { reports = [], total = 0 } = {}) {
+            const captured = {
+                findFilter: null,
+                selectArg: null,
+                sortArg: null,
+                skipArg: null,
+                limitArg: null,
+                countFilter: null
+            };
+            t.mock.method(interviewReportModel, 'find', (filter) => {
+                captured.findFilter = filter;
+                return {
+                    select(sel) {
+                        captured.selectArg = sel;
+                        return {
+                            sort(srt) {
+                                captured.sortArg = srt;
+                                return {
+                                    skip(sk) {
+                                        captured.skipArg = sk;
+                                        return {
+                                            limit: async (lim) => {
+                                                captured.limitArg = lim;
+                                                return reports;
+                                            }
+                                        };
+                                    }
+                                };
+                            }
+                        };
+                    }
+                };
+            });
+            t.mock.method(interviewReportModel, 'countDocuments', async (filter) => {
+                captured.countFilter = filter;
+                return total;
+            });
+            return captured;
+        }
+
+        it('applies default page=1, limit=50, newest-first sort, user filter, and preserves response keys', async (t) => {
+            const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+            Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+            const userId = new mongoose.Types.ObjectId().toString();
+            const captured = setupPaginationMocks(t, {
+                reports: [{ _id: new mongoose.Types.ObjectId().toString(), title: 'Lead Engineer', matchScore: 86 }],
+                total: 1
+            });
+
+            try {
+                const res = createMockRes();
+                await getAllInterviewReportsController({ user: { id: userId } }, res);
+
+                assert.equal(res.statusCode, 200);
+                assert.equal(res.body.message, 'Interview reports fetched successfully');
+                assert.equal(res.body.interviewReports.length, 1);
+                assert.deepEqual(res.body.pagination, { page: 1, limit: 50, total: 1, totalPages: 1 });
+                assert.equal(String(captured.findFilter.user), userId);
+                assert.equal(String(captured.countFilter.user), userId);
+                assert.deepEqual(captured.sortArg, { createdAt: -1 });
+                assert.equal(captured.skipArg, 0);
+                assert.equal(captured.limitArg, 50);
+            } finally {
+                if (origReadyDesc) Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+                else delete mongoose.connection.readyState;
+            }
+        });
+
+        it('computes skip/limit for explicit page & limit, handles empty collections, and rejects invalid or >50 params', async (t) => {
+            const origReadyDesc = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState');
+            Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true });
+            const userId = new mongoose.Types.ObjectId().toString();
+
+            try {
+                const pageTwoCap = setupPaginationMocks(t, { reports: [{ title: 'Page 2 Item' }], total: 25 });
+                const pageTwoRes = createMockRes();
+                await getAllInterviewReportsController({ user: { id: userId }, query: { page: '2', limit: '10' } }, pageTwoRes);
+                assert.equal(pageTwoRes.statusCode, 200);
+                assert.equal(pageTwoCap.skipArg, 10);
+                assert.equal(pageTwoCap.limitArg, 10);
+                assert.deepEqual(pageTwoRes.body.pagination, { page: 2, limit: 10, total: 25, totalPages: 3 });
+
+                // Empty collection returns valid empty array + 0 totalPages
+                setupPaginationMocks(t, { reports: [], total: 0 });
+                const emptyRes = createMockRes();
+                await getAllInterviewReportsController({ user: { id: userId }, query: {} }, emptyRes);
+                assert.equal(emptyRes.statusCode, 200);
+                assert.deepEqual(emptyRes.body.interviewReports, []);
+                assert.deepEqual(emptyRes.body.pagination, { page: 1, limit: 50, total: 0, totalPages: 0 });
+
+                // Invalid and oversized pagination parameters rejected with 400 before DB query
+                let dbCalls = 0;
+                t.mock.method(interviewReportModel, 'find', () => {
+                    dbCalls += 1;
+                    throw new Error('find must not execute for invalid pagination params');
+                });
+                t.mock.method(interviewReportModel, 'countDocuments', async () => {
+                    dbCalls += 1;
+                    return 0;
+                });
+
+                const badQueries = [
+                    { page: '0' },
+                    { page: '-1' },
+                    { page: '1.5' },
+                    { page: 'abc' },
+                    { page: '' },
+                    { page: ['1', '2'] },
+                    { limit: '0' },
+                    { limit: '-5' },
+                    { limit: 'abc' },
+                    { limit: String(MAX_REPORT_LIMIT + 1) },
+                    { limit: '500' }
+                ];
+
+                for (const badQuery of badQueries) {
+                    const badRes = createMockRes();
+                    await getAllInterviewReportsController({ user: { id: userId }, query: badQuery }, badRes);
+                    assert.equal(badRes.statusCode, 400, `Expected 400 for query: ${JSON.stringify(badQuery)}`);
+                    assert.match(badRes.body.message, /Query parameter/i);
+                }
+                assert.equal(dbCalls, 0);
+            } finally {
+                if (origReadyDesc) Object.defineProperty(mongoose.connection, 'readyState', origReadyDesc);
+                else delete mongoose.connection.readyState;
+            }
         });
     });
 });

@@ -2,6 +2,7 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const cors = require('cors');
 const helmet = require('helmet');
+const multer = require('multer');
 const { rateLimit } = require('express-rate-limit');
 const { isAllowedOrigin } = require('./config/origins');
 const { csrfProtection } = require('./middlewares/csrf.middleware');
@@ -101,18 +102,30 @@ app.use((err, req, res, next) => {
     if (req.originalUrl && req.originalUrl.startsWith('/api')) {
         res.setHeader('Cache-Control', 'private, no-store');
     }
-    if (err.message && err.message.startsWith('CORS error')) {
+    if (err && err.message && err.message.startsWith('CORS error')) {
         return res.status(403).json({
             message: err.message,
             error: "Forbidden by CORS policy"
         });
     }
-    const statusCode = err.status || err.statusCode || 500;
+    if (err instanceof multer.MulterError) {
+        const isTooLarge = err.code === 'LIMIT_FILE_SIZE';
+        const uploadStatus = isTooLarge ? 413 : 400;
+        const uploadMessage = isTooLarge
+            ? 'Uploaded resume PDF exceeds the 5MB maximum file size limit.'
+            : (err.message || 'Invalid file upload request.');
+        return res.status(uploadStatus).json({
+            message: uploadMessage,
+            code: err.code,
+            error: isTooLarge ? 'Payload Too Large' : 'Bad Request'
+        });
+    }
+    const statusCode = (err && (err.status || err.statusCode)) || 500;
     const isDev = process.env.NODE_ENV === 'development';
     const isClientError = statusCode >= 400 && statusCode < 500;
     res.status(statusCode).json({
-        message: (isClientError || isDev) ? (err.message || 'Internal Server Error') : 'Internal Server Error',
-        error: isDev ? (err.message || String(err)) : 'See server logs for details',
+        message: (isClientError || isDev) ? ((err && err.message) || 'Internal Server Error') : 'Internal Server Error',
+        error: isDev ? ((err && err.message) || String(err)) : 'See server logs for details',
     });
 });
 

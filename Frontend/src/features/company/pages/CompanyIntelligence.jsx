@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { getCompanyIntelligenceApi } from '../../interview/services/interview.api';
+import FallbackNotice from '../../../components/FallbackNotice';
+import { resolveAiProvenance } from '../../interview/utils/aiFallbackDisplay';
 import '../style/CompanyIntelligence.scss';
 
 const POPULAR_COMPANIES = [
@@ -64,7 +66,7 @@ export default function CompanyIntelligence() {
                 </div>
                 <h1 className="hero-title">Company Insider &amp; Culture DNA Dossier</h1>
                 <p className="hero-desc">
-                    Uncover exact interview loop architectures, engineering tech stack DNA, and hyper-tailored reverse questions that leave senior engineering directors thoroughly impressed.
+                    Explore AI-synthesized interview preparation insights, engineering tech stack themes, and tailored reverse questions to structure your company research.
                 </p>
             </div>
 
@@ -171,7 +173,8 @@ export default function CompanyIntelligence() {
             {/* ── Intelligence Dossier Output ── */}
             {dossier ? (
                 <div className="dossier-layout">
-                    
+                    <FallbackNotice data={dossier} feature="company" showUnknown />
+
                     {/* Top Overview Banner */}
                     <div className="dossier-overview-banner">
                         <div className="overview-header">
@@ -184,7 +187,14 @@ export default function CompanyIntelligence() {
                                     <p className="role-target">Intelligence Profile for <strong>{dossier.role}</strong></p>
                                 </div>
                             </div>
-                            <span className="verified-badge">AI-Synthesized Loop Architecture</span>
+                            <span className="verified-badge">
+                                {(() => {
+                                    const provenance = resolveAiProvenance(dossier);
+                                    if (provenance === 'fallback') return 'Baseline Preparation Template';
+                                    if (provenance === 'unknown') return 'Preparation Dossier (Unrecorded Source)';
+                                    return 'AI-Synthesized Loop Architecture';
+                                })()}
+                            </span>
                         </div>
                         <p className="overview-narrative">{dossier.overview}</p>
                     </div>

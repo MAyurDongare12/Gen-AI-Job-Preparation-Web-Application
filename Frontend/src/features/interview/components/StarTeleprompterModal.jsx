@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { gradeStarAnswerApi } from '../services/interview.api';
+import FallbackNotice from '../../../components/FallbackNotice';
 import './StarTeleprompterModal.scss';
 
 export default function StarTeleprompterModal({ isOpen, onClose, questionItem, targetRole }) {
@@ -264,7 +265,7 @@ export default function StarTeleprompterModal({ isOpen, onClose, questionItem, t
                     {/* ── Evaluation Results ── */}
                     {evaluation && (
                         <div className="star-evaluation-results">
-                            
+                            <FallbackNotice data={evaluation} feature="star" />
                             {/* Score & Ownership Header */}
                             <div className="eval-summary-header">
                                 <div className="score-box">

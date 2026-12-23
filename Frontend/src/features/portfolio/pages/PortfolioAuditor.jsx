@@ -185,11 +185,11 @@ const PortfolioAuditor = () => {
 
             {/* Input Form Card */}
             <div className="auditor-form-card">
-                <form onSubmit={handleSubmitAudit}>
+                <form onSubmit={handleSubmitAudit} noValidate>
                     <div className="form-row">
                         <div className="form-group">
                             <label htmlFor="portfolio-repo-url">
-                                GitHub / Project URL <span className="optional-tag">(optional)</span>
+                                GitHub / Project URL <span className="optional-tag">(optional reference link — not fetched or verified)</span>
                             </label>
                             <input
                                 id="portfolio-repo-url"
@@ -197,7 +197,10 @@ const PortfolioAuditor = () => {
                                 type="url"
                                 placeholder="https://github.com/username/project"
                                 value={repoUrl}
-                                onChange={(e) => setRepoUrl(e.target.value)}
+                                onChange={(e) => {
+                                    setRepoUrl(e.target.value);
+                                    if (error) setError(null);
+                                }}
                             />
                         </div>
                         <div className="form-group">
@@ -210,15 +213,17 @@ const PortfolioAuditor = () => {
                                 type="text"
                                 placeholder="e.g. Senior Full Stack Engineer, Staff Backend Architect"
                                 value={targetRole}
-                                onChange={(e) => setTargetRole(e.target.value)}
-                                required
+                                onChange={(e) => {
+                                    setTargetRole(e.target.value);
+                                    if (error) setError(null);
+                                }}
                             />
                         </div>
                     </div>
 
                     <div className="form-group">
                         <label htmlFor="portfolio-overview">
-                            System Architecture & Design Overview
+                            System Architecture &amp; Design Overview <span className="optional-tag">(min 15 chars if no code snippet)</span>
                         </label>
                         <textarea
                             id="portfolio-overview"
@@ -226,13 +231,16 @@ const PortfolioAuditor = () => {
                             rows={3}
                             placeholder="Explain the problem your project solves, data flow, distributed components, database choices, and key technical decisions..."
                             value={projectDescription}
-                            onChange={(e) => setProjectDescription(e.target.value)}
+                            onChange={(e) => {
+                                setProjectDescription(e.target.value);
+                                if (error) setError(null);
+                            }}
                         />
                     </div>
 
                     <div className="form-group">
                         <label htmlFor="portfolio-code-snippet">
-                            Core Code Snippet / Module <span className="optional-tag">(paste key business logic, query, or middleware)</span>
+                            Core Code Snippet / Module <span className="optional-tag">(min 20 chars if no overview — paste key business logic, query, or middleware)</span>
                         </label>
                         <textarea
                             id="portfolio-code-snippet"
@@ -241,12 +249,15 @@ const PortfolioAuditor = () => {
                             rows={6}
                             placeholder="// Paste your critical algorithm, database query, or state handler here..."
                             value={codeSnippet}
-                            onChange={(e) => setCodeSnippet(e.target.value)}
+                            onChange={(e) => {
+                                setCodeSnippet(e.target.value);
+                                if (error) setError(null);
+                            }}
                         />
                     </div>
 
                     {error && (
-                        <div style={{ color: '#f85149', marginBottom: '1rem', fontSize: '0.9rem' }}>
+                        <div role="alert" className="portfolio-inline-error" style={{ color: '#f85149', marginBottom: '1rem', fontSize: '0.9rem' }}>
                             ⚠️ {error}
                         </div>
                     )}

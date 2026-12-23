@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { evaluateMockAnswerApi } from '../services/interview.api';
+import FallbackNotice from '../../../components/FallbackNotice';
 import './VoiceMockModal.scss';
 
 const PERSONAS = [
@@ -667,6 +668,7 @@ export default function VoiceMockModal({ isOpen, onClose, report, interviewId })
                         ) : (
                             /* ── Live AI Evaluation Card ── */
                             <div className="evaluation-stage">
+                                <FallbackNotice data={currentEvaluation} feature="mock" />
                                 <div className="eval-card-header">
                                     <div className="score-badge-circle">
                                         <span className="score-num">{currentEvaluation.score}</span>

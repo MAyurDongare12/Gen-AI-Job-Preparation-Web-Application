@@ -4,6 +4,7 @@ import { useParams, Link } from 'react-router';
 import { useInterview } from '../hooks/useInterview.js';
 import VoiceMockModal from '../components/VoiceMockModal';
 import StarTeleprompterModal from '../components/StarTeleprompterModal';
+import FallbackNotice from '../../../components/FallbackNotice';
 import { resolveAtsDisplayState } from '../utils/atsDisplayState.js';
 import { tokenizeInlineCode } from '../utils/inlineCodeText.js';
 
@@ -595,6 +596,7 @@ const Interview = () => {
 
                 {/* ── Center Content ── */}
                 <div className='interview-content'>
+                    <FallbackNotice data={report} feature="report" showUnknown />
                     {activeNav === 'technical' && (
                         <section>
                             <div className='content-header'>

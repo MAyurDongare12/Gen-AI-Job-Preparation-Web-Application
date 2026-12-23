@@ -1070,4 +1070,148 @@ describe('Authentication & Authorization Suite', () => {
             assert.deepEqual(callSequence, ['logout_A_fail', 'logout_A_ok', 'login_B', 'auth_reset']);
         });
     });
+
+    describe('Phase 2.65 Step 1: authUser JWT Verification Order & Header Parsing', () => {
+        const invokeAuthUser = async ({ cookies = {}, headers = {} } = {}) => {
+            const req = { cookies, headers };
+            let statusCode = null;
+            let body = null;
+            let nextCalled = false;
+            const res = {
+                status(code) {
+                    statusCode = code;
+                    return this;
+                },
+                json(payload) {
+                    body = payload;
+                    return this;
+                }
+            };
+            await authUser(req, res, () => {
+                nextCalled = true;
+            });
+            return { req, statusCode, body, nextCalled };
+        };
+
+        it('rejects forged/invalid JWT before any blacklist DB lookup', async (t) => {
+            let findOneCalls = 0;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => {
+                findOneCalls += 1;
+                return null;
+            });
+
+            const forged = jwt.sign({ id: 'attacker' }, 'wrong_secret_key_for_auth_middleware_test', { algorithm: 'HS256' });
+            const res = await invokeAuthUser({ headers: { authorization: `Bearer ${forged}` } });
+
+            assert.equal(res.statusCode, 401);
+            assert.equal(res.nextCalled, false);
+            assert.equal(findOneCalls, 0);
+            assert.match(res.body.message, /Invalid or expired token/);
+
+            const cookieForged = await invokeAuthUser({ cookies: { token: 'malformed.jwt.payload' } });
+            assert.equal(cookieForged.statusCode, 401);
+            assert.equal(cookieForged.nextCalled, false);
+            assert.equal(findOneCalls, 0);
+        });
+
+        it('rejects expired JWT before any blacklist DB lookup', async (t) => {
+            let findOneCalls = 0;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => {
+                findOneCalls += 1;
+                return null;
+            });
+
+            const expired = jwt.sign({ id: 'expired_user' }, JWT_SECRET, { expiresIn: '-10s', algorithm: 'HS256' });
+            const res = await invokeAuthUser({ cookies: { token: expired } });
+
+            assert.equal(res.statusCode, 401);
+            assert.equal(res.nextCalled, false);
+            assert.equal(findOneCalls, 0);
+            assert.match(res.body.message, /Invalid or expired token/);
+        });
+
+        it('rejects non-Bearer and empty/malformed Authorization headers without querying blacklist', async (t) => {
+            let findOneCalls = 0;
+            t.mock.method(tokenBlacklistModel, 'findOne', async () => {
+                findOneCalls += 1;
+                return null;
+            });
+
+            const validToken = jwt.sign({ id: 'u1' }, JWT_SECRET, { expiresIn: '1h', algorithm: 'HS256' });
+            const badHeaders = [
+                '',
+                '   ',
+                'Bearer',
+                'Bearer   ',
+                `Token ${validToken}`,
+                `Basic ${Buffer.from('a:b').toString('base64')}`,
+                validToken,
+                `Bearer ${validToken} extra`
+            ];
+
+            for (const headerVal of badHeaders) {
+                const res = await invokeAuthUser({ headers: { authorization: headerVal } });
+                assert.equal(res.statusCode, 401, `Expected 401 for Authorization header: "${headerVal}"`);
+                assert.equal(res.nextCalled, false);
+                assert.match(res.body.message, /Invalid or expired token/);
+            }
+
+            // Empty cookie must NOT rescue malformed Authorization header
+            const emptyCookieRes = await invokeAuthUser({
+                cookies: { token: '' },
+                headers: { authorization: `Token ${validToken}` }
+            });
+            assert.equal(emptyCookieRes.statusCode, 401);
+            assert.equal(emptyCookieRes.nextCalled, false);
+            assert.equal(findOneCalls, 0);
+        });
+
+        it('preserves cookie precedence over Bearer header and queries blacklist only after jwt.verify succeeds', async (t) => {
+            const validToken = jwt.sign({ id: 'user_valid', username: 'cand' }, JWT_SECRET, {
+                expiresIn: '1h',
+                algorithm: 'HS256'
+            });
+            let lookupToken = null;
+            t.mock.method(tokenBlacklistModel, 'findOne', async ({ token }) => {
+                lookupToken = token;
+                return null;
+            });
+
+            // Valid cookie authenticates and runs blacklist check once
+            const cookieOk = await invokeAuthUser({ cookies: { token: validToken } });
+            assert.equal(cookieOk.nextCalled, true);
+            assert.equal(cookieOk.req.user.id, 'user_valid');
+            assert.equal(cookieOk.req.token, validToken);
+            assert.equal(lookupToken, validToken);
+
+            // Invalid cookie takes precedence over valid Bearer header and fails before DB lookup
+            lookupToken = null;
+            const badCookie = await invokeAuthUser({
+                cookies: { token: 'bad_cookie_token' },
+                headers: { authorization: `Bearer ${validToken}` }
+            });
+            assert.equal(badCookie.statusCode, 401);
+            assert.equal(badCookie.nextCalled, false);
+            assert.equal(lookupToken, null);
+        });
+
+        it('rejects valid but blacklisted JWT with existing session-expired contract', async (t) => {
+            const validToken = jwt.sign({ id: 'user_revoked' }, JWT_SECRET, {
+                expiresIn: '1h',
+                algorithm: 'HS256'
+            });
+            t.mock.method(tokenBlacklistModel, 'findOne', async ({ token }) =>
+                token === validToken ? { token } : null
+            );
+
+            const res = await request(app)
+                .get('/api/auth/get-me')
+                .set('Origin', 'http://localhost:5173')
+                .set('Authorization', `Bearer ${validToken}`);
+
+            assert.equal(res.status, 401);
+            assert.equal(res.body.message, 'Session expired or invalid. Please log in again.');
+            assert.equal(res.headers['cache-control'], 'private, no-store');
+        });
+    });
 });

@@ -118,15 +118,27 @@ const interviewReportSchema = new mongoose.Schema ({
     behavioralQuestions : [behavioralQuestionSchema],
     skillGaps : [skillGapSchema],
     preparationPlan : [preparationPlanSchema],
-    user:{
+    user: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: "user"
+        ref: "user",
+        required: [true, "User is required"],
     },
-    title:{
+    title: {
         type: String,
-        required: [true, "Job title is required"]
-    }
-}, { timestamps : true })
+        required: [true, "Job title is required"],
+    },
+    isFallback: {
+        type: Boolean,
+        default: null,
+    },
+    aiStatus: {
+        type: String,
+        enum: ["ai", "fallback", "unknown"],
+        default: "unknown",
+    },
+}, { timestamps: true });
+
+interviewReportSchema.index({ user: 1, createdAt: -1 });
 
 
 const interviewReportModel = mongoose.model("InterviewReport", interviewReportSchema)

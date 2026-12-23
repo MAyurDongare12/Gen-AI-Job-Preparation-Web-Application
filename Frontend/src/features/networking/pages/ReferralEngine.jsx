@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { generateReferralOutreachApi } from '../../interview/services/interview.api';
+import FallbackNotice from '../../../components/FallbackNotice';
 import '../style/ReferralEngine.scss';
 
 const PRESETS = [
@@ -197,6 +198,7 @@ const ReferralEngine = () => {
             {/* Campaign Results */}
             {campaignData && (
                 <div className="outreach-results-container">
+                    <FallbackNotice data={campaignData} feature="referral" />
                     {/* Cadence Banner */}
                     <div className="cadence-banner">
                         <div className="cadence-left">

@@ -88,11 +88,15 @@ const Home = () => {
         if (!file) return;
         if (file.size > 5 * 1024 * 1024) {
             setError("Resume file size exceeds 5MB limit. Please upload a smaller PDF resume.");
+            if (resumeInputRef.current) resumeInputRef.current.value = "";
             return;
         }
         const validTypes = ['application/pdf', 'application/x-pdf'];
-        if (!validTypes.includes(file.type) && !file.name.toLowerCase().endsWith('.pdf')) {
+        const hasValidMime = validTypes.includes(file.type);
+        const hasPdfExtension = typeof file.name === 'string' && file.name.toLowerCase().endsWith('.pdf');
+        if (!hasValidMime || !hasPdfExtension) {
             setError("Invalid file format. Only text-based PDF resumes (.pdf) up to 5MB are supported.");
+            if (resumeInputRef.current) resumeInputRef.current.value = "";
             return;
         }
         setError(null);
@@ -152,8 +156,11 @@ const Home = () => {
             if (data && data._id) {
                 navigate(`/interview/${data._id}`);
             }
-        } catch {
-            // Error is handled in context
+        } catch (err) {
+            const msg = err?.message || '';
+            if (/\b413\b|payload too large|entity too large|5mb|exceeds/i.test(msg)) {
+                setError("Uploaded resume PDF exceeds the 5MB maximum file size limit. Please upload a smaller PDF.");
+            }
         }
     };
 
